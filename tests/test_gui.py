@@ -1,0 +1,107 @@
+import os
+os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
+import numpy as np
+from PySide6.QtWidgets import QApplication
+from scara.gui import Window
+
+
+def test_live_controls_modes_cycle_and_snapshot():
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    w.show()
+    app.processEvents()
+
+
+    w.params['robot.m2'].setValue(1.2)
+    assert w.sim.settings.robot.m2 == 1.2
+    w.params['robot.l1'].setValue(.6)
+    assert w.sim.settings.robot.l2 == .6
+    w.equal.setChecked(False)
+    w.params['robot.l2'].setValue(.4)
+    assert w.sim.settings.robot.l2 == .4
+    w.params['pid.kp.0'].setValue(75)
+    assert w.sim.settings.pid.kp[0] == 75
+    w.mode.setCurrentIndex(2)
+    w.params['manual.0'].setValue(2.)
+    w.single_step()
+    assert np.isclose(w.sim.history[-1]['tau_Nm_1'], 2.)
+    w.take_snapshot()
+    assert w.snapshot is not None
+    w.presets.setCurrentIndex(1)
+    w.cycle_preset()
+    w.apply_cycle()
+    assert w.sim.settings.trajectory.interpolation == 'step'
+    assert not w.sim.settings.trajectory.loop
+    w.mode.setCurrentIndex(0)
+    w.reset()
+    w.sim.run(.1)
+    w.render()
+    w.bottom.setCurrentIndex(1)
+    w.render()
+    assert 'A1' in w.matrices.toPlainText()
+    w.close()
+    app.processEvents()
+
+def test_export_snapshot_and_load_settings(tmp_path, monkeypatch):
+    import json
+    from PySide6 import QtWidgets as W
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    w.show()
+    app.processEvents()
+
+    w.sim.run(.05)
+    w.take_snapshot()
+    w.params['robot.m2'].setValue(1.3)
+    w.sim.run(.05)
+    monkeypatch.setattr(W.QFileDialog, 'getExistingDirectory', lambda *args: str(tmp_path))
+    w.export()
+    dest = next(tmp_path.glob('scara_*'))
+    assert (dest/'plots.png').stat().st_size > 10000
+    assert (dest/'interface.png').stat().st_size > 10000
+    assert (dest/'snapshot.csv').is_file()
+    assert json.loads((dest/'events.json').read_text())['events'][-1]['kind'] == 'parameter_change'
+    monkeypatch.setattr(W.QFileDialog, 'getOpenFileName', lambda *args: (str(dest/'settings.json'), ''))
+    w.load_settings()
+    assert w.sim.settings.robot.m2 == 1.3
+    assert w.sim.t == 0
+    w.close()
+    app.processEvents()
+
+def test_cartesian_editor_preview_apply_branch_and_reachability(monkeypatch):
+    from PySide6 import QtWidgets as W
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    w.timer.stop()
+    w.show()
+    app.processEvents()
+    errors = []
+    monkeypatch.setattr(W.QMessageBox, 'warning', lambda parent, title, message: errors.append(message))
+    w.input_space.setCurrentIndex(1)
+    assert w.table.horizontalHeaderItem(1).text() == 'x*, м'
+    assert w.sim.settings.trajectory.coordinate_space == 'joint'  # Draft only.
+    w.preview_cycle()
+    assert w.joint_table.rowCount() == w.table.rowCount()
+    w.apply_cycle()
+    assert not errors
+    assert w.sim.settings.trajectory.coordinate_space == 'cartesian'
+    w.elbow.setCurrentIndex(1)
+    w.preview_cycle()
+    assert float(w.joint_table.item(0, 2).text()) < 0
+    w.apply_cycle()
+    w.params['robot.l1'].setValue(.1)
+    assert w.sim.settings.robot.l1 == .5
+    assert w.params['robot.l1'].value() == .5
+    assert 'недостижима' in w.statusBar().currentMessage()
+    previous = w.sim.settings.to_dict()
+    w.table.item(1, 1).setText('50')
+    w.preview_cycle()
+    assert 'недостижима' in errors[-1]
+    assert w.sim.settings.to_dict() == previous
+    w.fill_cycle(w.sim.settings.trajectory)
+    w.input_space.setCurrentIndex(0)
+    assert w.table.horizontalHeaderItem(1).text() == 'q₁*, °'
+    w.apply_cycle()
+    assert w.sim.settings.trajectory.coordinate_space == 'joint'
+    w.close()
+    app.processEvents()

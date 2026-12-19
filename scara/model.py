@@ -1,0 +1,165 @@
+"""Equations (1), (5), sections 3–8 of the supplied scara.pdf.
+
+The unequal-length case is an explicit uniform-rod extension. At l1=l2 it
+reduces exactly to the PDF. q1 is absolute, q2 relative, positive CCW.
+"""
+from dataclasses import dataclass, field
+import numpy as np
+
+
+@dataclass
+class Robot:
+    m1: float = 1.0
+    m2: float = 0.7
+    l1: float = 0.5
+    l2: float = 0.5
+    g: float = 9.81
+
+    def validate(self):
+        vals = np.array([self.m1, self.m2, self.l1, self.l2, self.g])
+        if not np.all(np.isfinite(vals)) or np.any(vals[:4] <= 0) or self.g < 0:
+            raise ValueError("Массы и длины должны быть положительными; g ≥ 0.")
+
+
+@dataclass
+class Motors:
+    # One value per joint; n = motor speed / joint speed, ideal gearbox.
+    R: list = field(default_factory=lambda: [2.0, 2.0])
+    L: list = field(default_factory=lambda: [0.02, 0.02])
+    kt: list = field(default_factory=lambda: [0.12, 0.12])
+    ke: list = field(default_factory=lambda: [0.12, 0.12])
+    n: list = field(default_factory=lambda: [20.0, 20.0])
+    J: list = field(default_factory=lambda: [0.0002, 0.0002])
+    b: list = field(default_factory=lambda: [0.0001, 0.0001])
+    umax: list = field(default_factory=lambda: [24.0, 24.0])
+
+    def arrays(self):
+        return {k: np.asarray(v, dtype=float) for k, v in vars(self).items()}
+
+    def validate(self):
+        for key, a in self.arrays().items():
+            if a.shape != (2,) or not np.all(np.isfinite(a)):
+                raise ValueError(f"ДПТ: {key} должен содержать два конечных числа.")
+            if np.any(a < 0) or (key not in ("J", "b") and np.any(a <= 0)):
+                raise ValueError(f"ДПТ: недопустимое значение {key}.")
+
+
+class Dynamics:
+    def __init__(self, robot=None):
+        self.p = robot or Robot()
+        self.p.validate()
+
+    def coefficients(self):
+        p = self.p
+        a1 = p.m1 * p.l1**2 / 3 + p.m2 * (p.l1**2 + p.l2**2 / 3)
+        a2 = p.m2 * p.l1 * p.l2
+        a3 = p.m2 * p.l2**2 / 3
+        return a1, a2, a3, a2 / 2, a3
+
+    def mass(self, q):
+        a1, a2, a3, a4, a5 = self.coefficients()
+        c = np.cos(q[1])
+        return np.array([[a1 + a2*c, a3 + a4*c], [a3 + a4*c, a5]])
+
+    def B(self, q, v):
+        k = self.p.m2*self.p.l1*self.p.l2
+        s = np.sin(q[1])
+        return s*np.array([[-k*v[1], -k*v[1]/2], [k*v[0]/2, 0.]])
+
+    def coriolis(self, q, v):
+        return self.B(q, v) @ v
+
+    def gravity(self, q):
+        p = self.p
+        c1 = (p.m1/2 + p.m2)*p.g*p.l1
+        c2 = p.m2*p.g*p.l2/2
+        return np.array([c1*np.cos(q[0]) + c2*np.cos(q[0]+q[1]),
+                         c2*np.cos(q[0]+q[1])])
+
+    def inverse(self, q, v, a):
+        return self.mass(q) @ a + self.coriolis(q, v) + self.gravity(q)
+
+    def linearize(self, q, v, a):
+        """Return A1, A2, A3 = Jacobians of F(q,v,a), not of acceleration."""
+        _, k, _, k2, _ = self.coefficients()
+        b1, b2 = -k, k2
+        s, c = np.sin(q[1]), np.cos(q[1])
+        A2 = s*np.array([[b1*v[1], b1*v[0]-2*b2*v[1]], [2*b2*v[0], 0.]])
+        p = self.p
+        c1 = (p.m1/2+p.m2)*p.g*p.l1
+        c2 = p.m2*p.g*p.l2/2
+        h = -c2*np.sin(q[0]+q[1])
+        A3 = np.array([[-c1*np.sin(q[0])+h, h], [h, h]])
+        A3[:, 1] += [-s*(k*a[0]+k2*a[1]) + c*(b1*v[0]*v[1]-b2*v[1]**2),
+                     -k2*s*a[0]+b2*c*v[0]**2]
+        return self.mass(q), A2, A3
+
+    def state_matrices(self, q, v, a, motors=None):
+        """4-state torque model or 6-state voltage model; PID excluded."""
+        M, D, K = self.linearize(q, v, a)
+        if motors is None:
+            A = np.block([[np.zeros((2, 2)), np.eye(2)],
+                          [-np.linalg.solve(M, K), -np.linalg.solve(M, D)]])
+            U = np.vstack([np.zeros((2, 2)), np.linalg.inv(M)])
+        else:
+            m = motors.arrays()
+            M = M + np.diag(m['J']*m['n']**2)
+            D = D + np.diag(m['b']*m['n']**2)
+            A = np.zeros((6, 6))
+            A[:2, 2:4] = np.eye(2)
+            A[2:4, :2] = -np.linalg.solve(M, K)
+            A[2:4, 2:4] = -np.linalg.solve(M, D)
+            A[2:4, 4:] = np.linalg.solve(M, np.diag(m['n']*m['kt']))
+            A[4:, 2:4] = -np.diag(m['ke']*m['n']/m['L'])
+            A[4:, 4:] = -np.diag(m['R']/m['L'])
+            U = np.vstack([np.zeros((4, 2)), np.diag(1/m['L'])])
+        return A, U
+
+    def forward(self, q):
+        p = self.p
+        elbow = p.l1*np.array([np.cos(q[0]), np.sin(q[0])])
+        tip = elbow + p.l2*np.array([np.cos(q[0]+q[1]), np.sin(q[0]+q[1])])
+        return np.vstack([np.zeros(2), elbow, tip])
+
+    def inverse_kinematics(self, xy, elbow='positive', reference=None):
+        """Tip coordinates -> relative joint angles (rad), with explicit branch.
+
+        reference selects equivalent 2*pi turns, not a different elbow branch.
+        At the folded equal-length origin q1 is free; keep its reference value.
+        """
+        xy = np.asarray(xy, dtype=float)
+        if xy.shape != (2,) or not np.all(np.isfinite(xy)):
+            raise ValueError('Координаты x, y должны быть двумя конечными числами.')
+        if elbow not in ('positive', 'negative'):
+            raise ValueError('Неизвестная конфигурация локтя.')
+        if reference is not None:
+            reference = np.asarray(reference, dtype=float)
+            if reference.shape != (2,) or not np.all(np.isfinite(reference)):
+                raise ValueError('Опорные углы обратной кинематики должны быть конечными.')
+        p = self.p
+        radius = float(np.hypot(*xy))
+        inner, outer = abs(p.l1-p.l2), p.l1+p.l2
+        tolerance = 1e-10*max(outer, 1.)
+        if radius < inner-tolerance or radius > outer+tolerance:
+            raise ValueError(f'Точка ({xy[0]:.6g}, {xy[1]:.6g}) м недостижима: '
+                             f'r = {radius:.6g} м; допустимо {inner:.6g} ≤ r ≤ {outer:.6g} м.')
+        cosine = np.clip((xy@xy-p.l1**2-p.l2**2)/(2*p.l1*p.l2), -1., 1.)
+        q2 = (1 if elbow == 'positive' else -1)*np.arccos(cosine)
+        if radius <= tolerance and inner <= tolerance:
+            q1 = 0. if reference is None else float(reference[0])
+        else:
+            q1 = np.arctan2(xy[1], xy[0])-np.arctan2(p.l2*np.sin(q2), p.l1+p.l2*np.cos(q2))
+        q = np.array([q1, q2])
+        if reference is not None:
+            q += 2*np.pi*np.round((reference-q)/(2*np.pi))
+        return q
+
+    def energy(self, q, v, currents=None, motors=None):
+        p = self.p
+        kinetic = float(v @ self.mass(q) @ v / 2)
+        potential = (p.m1/2+p.m2)*p.g*p.l1*np.sin(q[0]) + p.m2*p.g*p.l2/2*np.sin(q.sum())
+        if motors is not None:
+            m = motors.arrays()
+            kinetic += np.sum(m['J']*(m['n']*v)**2)/2
+            kinetic += np.sum(m['L']*np.asarray(currents)**2)/2
+        return float(kinetic + potential)
