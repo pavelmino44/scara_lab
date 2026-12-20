@@ -300,6 +300,7 @@ class Simulation:
             w.writeheader()
             w.writerows(rows)
         write_json(dest/'settings.json', self.settings.to_dict())
+        write_json(dest/'cyclogram.json', asdict(self.settings.trajectory))
         tr = self.settings.trajectory
         for name, headers, points in [
             ('cyclogram_input.csv', ['t_s', 'x_m', 'y_m'] if tr.coordinate_space == 'cartesian'

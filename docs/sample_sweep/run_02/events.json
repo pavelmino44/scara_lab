@@ -5,7 +5,8 @@
       "m2": 0.7,
       "l1": 0.5,
       "l2": 0.5,
-      "g": 9.81
+      "g": 9.81,
+      "plane": "vertical"
     },
     "motors": {
       "R": [
@@ -77,7 +78,9 @@
         ]
       ],
       "interpolation": "step",
-      "loop": false
+      "loop": false,
+      "coordinate_space": "joint",
+      "elbow": "positive"
     },
     "mode": "pid",
     "manual": [
@@ -90,6 +93,7 @@
       0.0,
       0.0
     ],
+    "independent_pid": true,
     "linear_enabled": false,
     "linear_reference": "trajectory",
     "linear_q_deg": [
@@ -108,7 +112,8 @@
           "m2": 0.7,
           "l1": 0.5,
           "l2": 0.5,
-          "g": 9.81
+          "g": 9.81,
+          "plane": "vertical"
         },
         "motors": {
           "R": [
@@ -180,7 +185,9 @@
             ]
           ],
           "interpolation": "step",
-          "loop": false
+          "loop": false,
+          "coordinate_space": "joint",
+          "elbow": "positive"
         },
         "mode": "pid",
         "manual": [
@@ -193,6 +200,7 @@
           0.0,
           0.0
         ],
+        "independent_pid": true,
         "linear_enabled": false,
         "linear_reference": "trajectory",
         "linear_q_deg": [

@@ -1,0 +1,23 @@
+{
+  "points": [
+    [
+      0,
+      20,
+      60
+    ],
+    [
+      1,
+      50,
+      20
+    ],
+    [
+      5,
+      50,
+      20
+    ]
+  ],
+  "interpolation": "step",
+  "loop": false,
+  "coordinate_space": "joint",
+  "elbow": "positive"
+}

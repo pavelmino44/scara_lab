@@ -1,5 +1,5 @@
 """Desktop laboratory: Qt controls, live plots, editable cyclogram."""
-import copy
+from dataclasses import asdict
 from datetime import datetime
 import json
 from pathlib import Path
@@ -8,8 +8,8 @@ import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets as W
 import pyqtgraph as pg
 from .simulation import Settings, Simulation, write_json
-from .trajectory import Trajectory
-from .model import Dynamics
+from .trajectory import Trajectory, load_trajectory
+from .tuning_dialog import TuningDialog
 
 BLUE = '#57b7ff'
 ORANGE = '#ffbd69'
@@ -19,6 +19,18 @@ SOURCES = {'ref': ('Задание', GREEN), 'robot': ('Нелинейная', B
 SOLID = QtCore.Qt.PenStyle.SolidLine
 DASH = QtCore.Qt.PenStyle.DashLine
 
+LIGHT_STYLE = {
+    '#101725': '#f4f7fc', '#e3ebf7': '#142945', '#29374e': '#bed0e2',
+    '#192438': '#edf2f8', '#a3b4cb': '#445b79', '#273b55': '#d9e8fa',
+    '#ffffff': '#0c4078', '#3c5371': '#afc6df', '#365475': '#c5ddf6',
+    '#176b69': '#b3ebe4', '#227ab2': '#1264a7', '#3ca3e1': '#1264a7',
+    '#19263a': '#ffffff', '#354760': '#b9c9de', '#30415b': '#c3d2e1',
+    '#99cfff': '#145592', '#142033': '#ffffff', '#1b2b42': '#edf4fc',
+    '#121e30': '#ffffff', '#26344b': '#cfdaeb', '#a4b9d1': '#334a69',
+    '#9eb4cd': '#475f7c', '#a9d8fa': '#165082', '#32465f': '#c6d6e8',
+    '#57b7ff': '#0762ab',
+}
+
 STYLE = '''
 QMainWindow, QWidget { background: #101725; color: #e3ebf7; font-size: 13px; }
 QTabWidget::pane { border: 1px solid #29374e; border-radius: 6px; }
@@ -27,7 +39,7 @@ QTabBar::tab:selected { background: #273b55; color: #ffffff; }
 QPushButton { background: #273b55; border: 1px solid #3c5371; padding: 7px 12px; border-radius: 5px; }
 QPushButton:hover { background: #365475; }
 QPushButton:checked { background: #176b69; }
-QPushButton#primary { background: #227ab2; border-color: #3ca3e1; font-weight: bold; }
+QPushButton#primary { color: white; background: #227ab2; border-color: #3ca3e1; font-weight: bold; }
 QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { background: #19263a; padding: 5px;
  border: 1px solid #354760; border-radius: 4px; min-height: 20px; }
 QComboBox QAbstractItemView { background: #19263a; selection-background-color: #365475; }
@@ -37,6 +49,8 @@ QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color:
 QTableWidget { background: #142033; gridline-color: #30415b; alternate-background-color: #1b2b42; }
 QHeaderView::section { background: #273b55; padding: 6px; border: 0px; }
 QTextEdit, QTextBrowser { background: #121e30; border: 0px; }
+QWidget:disabled { color: #78889c; }
+QTableWidget::item:selected { background: #227ab2; color: white; }
 QScrollArea { border: 0px; }
 QSplitter::handle { background: #26344b; }
 QStatusBar { color: #a4b9d1; }
@@ -63,6 +77,7 @@ class Window(W.QMainWindow):
         self.resize(1580, 1000)
         self.setMinimumSize(1150, 760)
         self.setStyleSheet(STYLE)
+        self.colors = {k: v[1] for k, v in SOURCES.items()}
         pg.setConfigOptions(antialias=True, background='#111d2e', foreground='#afc2dc')
         root = W.QWidget()
         self.setCentralWidget(root)
@@ -70,14 +85,32 @@ class Window(W.QMainWindow):
         layout.setContentsMargins(14, 12, 14, 6)
         layout.setSpacing(10)
         title = W.QLabel('SCARA LAB  /  Двухзвенный манипулятор')
-        title.setStyleSheet('font-size: 22px; font-weight: bold; color: #e8f4ff;')
+        title.setStyleSheet('font-size: 20px; font-weight: bold;')
         self.subtitle = W.QLabel()
         self.subtitle.setObjectName('subtitle')
-        layout.addWidget(title)
+        header = W.QHBoxLayout()
+        header.addWidget(title)
+        header.addStretch()
+        header.addWidget(W.QLabel('Управление'))
+        self.mode = W.QComboBox()
+        self.mode.setAccessibleName('Режим управления')
+        self.mode.addItem('Циклограмма · ПИД → ДПТ', 'pid')
+        self.mode.addItem('Вручную · напряжение ДПТ, В', 'voltage')
+        self.mode.addItem('Вручную · момент без ДПТ, Н·м', 'torque')
+        self.mode.currentIndexChanged.connect(self.change_mode)
+        header.addWidget(self.mode)
+        header.addSpacing(15)
+        self.theme = W.QComboBox()
+        self.theme.setAccessibleName('Тема оформления')
+        self.theme.addItems(['Тёмная тема', 'Светлая тема'])
+        self.theme.currentIndexChanged.connect(self.apply_theme)
+        header.addWidget(self.theme)
+        layout.addLayout(header)
         layout.addWidget(self.subtitle)
         bar = W.QHBoxLayout()
-        self.start = self.button('▶  Пуск', self.toggle)
+        self.start = self.button('Пуск', self.toggle)
         self.start.setObjectName('primary')
+        self.start.setMinimumWidth(75)
         bar.addWidget(self.start)
         bar.addWidget(self.button('Один шаг', self.single_step))
         bar.addWidget(self.button('Сброс', self.reset))
@@ -109,12 +142,26 @@ class Window(W.QMainWindow):
         self.readout = W.QLabel()
         self.readout.setObjectName('metric')
         self.arm_checks = self.source_checks(rl, 'Анимация')
-        rl.addWidget(self.readout)
+        indicators = W.QHBoxLayout()
+        indicators.addWidget(self.readout)
+        indicators.addStretch()
+        self.zone_check = W.QCheckBox('Рабочая зона')
+        self.zone_check.setChecked(True)
+        self.zone_check.toggled.connect(self.draw_workspace)
+        indicators.addWidget(self.zone_check)
+        rl.addLayout(indicators)
         self.view = pg.PlotWidget()
         self.view.setAspectLocked(True)
         self.view.setLabel('bottom', 'x', units='m')
         self.view.setLabel('left', 'y', units='m')
         self.view.showGrid(x=True, y=True, alpha=.18)
+        self.zone = W.QGraphicsPathItem()
+        self.zone.setZValue(-10)
+        self.zone.setAcceptedMouseButtons(QtCore.Qt.MouseButton.NoButton)
+        self.view.addItem(self.zone, ignoreBounds=True)
+        self.draft_points = self.view.plot(pen=None, symbol='o', symbolSize=10)
+        self.draft_points.setZValue(5)
+        self.view.scene().sigMouseClicked.connect(self.plane_clicked)
         self.linear_path = self.view.plot(pen=pg.mkPen(ORANGE, width=1))
         self.path_curve = self.view.plot(pen=pg.mkPen(BLUE, width=1))
         self.target_path = self.view.plot(pen=pg.mkPen(GREEN, width=1, style=QtCore.Qt.PenStyle.DotLine))
@@ -140,12 +187,15 @@ class Window(W.QMainWindow):
         self.build_cycle_editor()
         self.matrices = W.QTextEdit()
         self.matrices.setReadOnly(True)
-        self.matrices.setFont(QtGui.QFont('Monospace', 10))
+        self.matrices.setLineWrapMode(W.QTextEdit.LineWrapMode.NoWrap)
+        self._matrix_text = None
+        self.matrices.setStyleSheet('font-family: monospace; font-size: 13px;')
         self.bottom.addTab(self.matrices, 'Матрицы')
+        self.bottom.currentChanged.connect(lambda index: self.update_matrices() if index == 1 else None)
         helpview = W.QTextBrowser()
         helpview.setHtml(self.help_html())
         self.bottom.addTab(helpview, 'Как работать')
-        center.setSizes([520, 360])
+        center.setSizes([460, 420])
         body.addWidget(center)
         self.plots = W.QTabWidget()
         self.plots.setMinimumWidth(330)
@@ -165,6 +215,7 @@ class Window(W.QMainWindow):
         self.statusBar().showMessage('Пауза. Параметры применяются сразу; циклограмма — по кнопке.')
         self.fill_controls()
         self.loading = False
+        self.apply_theme()
         self.refresh_geometry()
         self.render()
         self.timer = QtCore.QTimer(self)
@@ -201,9 +252,9 @@ class Window(W.QMainWindow):
 
     def spin(self, form, label, key, low, high, step=.1, decimals=3, tooltip=''):
         box = W.QDoubleSpinBox()
+        box.setDecimals(decimals)
         box.setRange(low, high)
         box.setSingleStep(step)
-        box.setDecimals(decimals)
         box.setKeyboardTracking(False)
         box.setToolTip(tooltip or label)
         box.valueChanged.connect(self.live_apply)
@@ -289,16 +340,11 @@ class Window(W.QMainWindow):
 
     def build_pid_controls(self):
         col = self.scroll_tab('ПИД')
-        self.mode = W.QComboBox()
-        self.mode.addItem('ПИД → напряжение ДПТ', 'pid')
-        self.mode.addItem('Ручное напряжение ДПТ', 'voltage')
-        self.mode.addItem('Прямой момент · без ДПТ', 'torque')
-        self.mode.currentIndexChanged.connect(self.live_apply)
-        col.addWidget(self.mode)
+        col.addWidget(self.button('Рассчитать ПИД по формулам…', self.tune_pid))
         for j in (0, 1):
             form = self.group(col, f'Регулятор сустава {j+1}')
             for key, label in [('kp', 'Kp, В/рад'), ('ki', 'Ki, В/(рад·с)'), ('kd', 'Kd, В·с/рад')]:
-                self.spin(form, label, f'pid.{key}.{j}', 0, 1000, 1, 2)
+                self.spin(form, label, f'pid.{key}.{j}', 0, 1000, 1, 4)
         form = self.group(col, 'Компенсация и ограничения')
         self.spin(form, 'Фильтр D, с', 'pid.derivative_filter', 0, 1, .005, 3)
         self.ff = W.QCheckBox('Упреждение по обратной динамике')
@@ -315,9 +361,9 @@ class Window(W.QMainWindow):
 
     def build_manual_controls(self):
         col = self.scroll_tab('Ручное')
-        label = W.QLabel('Выберите режим управления во вкладке «ПИД».\nЗдесь задаются напряжения (В) или моменты (Н·м). В режиме ПИД эти значения не действуют.')
-        label.setWordWrap(True)
-        col.addWidget(label)
+        self.manual_note = W.QLabel()
+        self.manual_note.setWordWrap(True)
+        col.addWidget(self.manual_note)
         self.manual_sliders = []
         for j in (0, 1):
             f = self.group(col, f'Сустав {j+1}')
@@ -329,10 +375,57 @@ class Window(W.QMainWindow):
             b.valueChanged.connect(lambda value, sl=slider: self.update_slider(sl, value))
             f.addRow(slider)
             self.manual_sliders.append(slider)
-        col.addWidget(self.button('Обнулить оба воздействия', self.zero_manual))
-        col.addWidget(self.button('Прямые моменты', lambda: self.mode.setCurrentIndex(2)))
-        col.addWidget(self.button('Ручное напряжение', lambda: self.mode.setCurrentIndex(1)))
+        self.zero_button = self.button('Обнулить оба воздействия', self.zero_manual)
+        col.addWidget(self.zero_button)
+        col.addWidget(self.button('К циклограмме и ПИД', self.apply_cycle))
         col.addStretch()
+
+    def sync_mode(self):
+        s = self.sim.settings
+        with QtCore.QSignalBlocker(self.mode):
+            self.mode.setCurrentIndex(self.mode.findData(s.mode))
+        automatic = s.mode == 'pid'
+        self.controls.setTabEnabled(2, automatic)
+        self.independent_pid.setEnabled(automatic and s.linear_enabled)
+        self.zero_button.setEnabled(not automatic)
+        self.manual_note.setText({
+            'pid': 'Работает ПИД. Для ручного ввода выберите напряжение или момент вверху окна.',
+            'voltage': 'ПИД отключён. Напряжения ограничены пределами ДПТ.',
+            'torque': 'ПИД и ДПТ отключены. Моменты приложены прямо к суставам.'
+        }[s.mode])
+        for j, slider in enumerate(self.manual_sliders):
+            box = self.params[f'manual.{j}']
+            box.setSuffix({'pid': '', 'voltage': ' В', 'torque': ' Н·м'}[s.mode])
+            slider.setEnabled(not automatic)
+            box.setEnabled(not automatic)
+
+    def change_mode(self):
+        if self.loading:
+            return
+        # A voltage must never be reused as a torque, or vice versa.
+        self.zero_manual()
+        self.sync_mode()
+        if self.sim.settings.mode != 'pid':
+            self.controls.setCurrentIndex(3)
+            self.statusBar().showMessage('Ручное управление. Оба воздействия обнулены.')
+        else:
+            self.controls.setCurrentIndex(2)
+            self.statusBar().showMessage('ПИД включён. Используется действующая циклограмма.')
+
+    def tune_pid(self):
+        if self.running:
+            self.toggle()
+        dialog = TuningDialog(self.sim.settings, self.sim.state[:2], self)
+        if dialog.exec() != W.QDialog.DialogCode.Accepted:
+            return
+        for key, values in zip(('kp', 'ki', 'kd'), dialog.gains):
+            for j, value in enumerate(values):
+                box = self.params[f'pid.{key}.{j}']
+                with QtCore.QSignalBlocker(box):
+                    box.setValue(value)
+        self.live_apply()
+        self.clear_pid()
+        self.statusBar().showMessage('Оба ПИД настроены. Интеграторы и D-фильтры сброшены. Пауза.')
 
     @staticmethod
     def update_slider(slider, value):
@@ -343,9 +436,27 @@ class Window(W.QMainWindow):
     def build_cycle_editor(self):
         panel = W.QWidget()
         l = W.QVBoxLayout(panel)
+        l.setContentsMargins(6, 6, 6, 6)
+        l.setSpacing(5)
         self._editor_space = 'joint'
+        tools = W.QHBoxLayout()
+        tools.setSpacing(3)
+        tools.addWidget(self.button('Загрузить', self.load_cycle))
+        tools.addWidget(self.button('Сохранить', self.save_cycle))
+        tools.addStretch()
+        new = self.button('Новая x,y', self.new_xy)
+        new.setToolTip('Очистить только черновик и включить добавление точек мышью')
+        tools.addWidget(new)
+        self.pick = W.QCheckBox('Точки мышью')
+        self.pick.toggled.connect(self.pick_changed)
+        tools.addWidget(self.pick)
+        self.pick_action = W.QComboBox()
+        self.pick_action.addItems(['Добавить', 'Заменить'])
+        self.pick_action.setEnabled(False)
+        tools.addWidget(self.pick_action)
+        l.addLayout(tools)
         modebar = W.QHBoxLayout()
-        modebar.addWidget(W.QLabel('Ввод:'))
+        modebar.setSpacing(4)
         self.input_space = W.QComboBox()
         self.input_space.addItem('Углы q₁, q₂ (°)', 'joint')
         self.input_space.addItem('Координаты x, y (м)', 'cartesian')
@@ -362,8 +473,9 @@ class Window(W.QMainWindow):
         modebar.addWidget(self.button('Рассчитать q', self.preview_cycle))
         l.addLayout(modebar)
         head = W.QHBoxLayout()
+        head.setSpacing(4)
         self.interpolation = W.QComboBox()
-        for label, key in [('Плавная 5-й степени', 'quintic'), ('Линейная', 'linear'), ('Ступенчатая', 'step')]:
+        for label, key in [('Плавная · 5-я ст.', 'quintic'), ('Линейная', 'linear'), ('Ступенчатая', 'step')]:
             self.interpolation.addItem(label, key)
         self.loop = W.QCheckBox('Повтор')
         head.addWidget(self.interpolation)
@@ -377,17 +489,18 @@ class Window(W.QMainWindow):
         self.cycle_plot = pg.PlotWidget()
         self.cycle_plot.setLabel('bottom', 'Время цикла', units='s')
         self.cycle_plot.setLabel('left', 'q*', units='°')
-        self.cycle_plot.addLegend(offset=(5, 5))
+        self.cycle_plot.addLegend(offset=(-5, -5))
         self.cycle_curves = [self.cycle_plot.plot(pen=pg.mkPen(GREEN, width=2, style=style), name=f'q{j+1}*')
                              for j, style in enumerate((SOLID, DASH))]
         self.cycle_marker = pg.InfiniteLine(angle=90, pen=pg.mkPen(GREEN, width=1))
         self.cycle_plot.addItem(self.cycle_marker)
         self.cycle_plot.setMinimumHeight(85)
-        l.addWidget(self.cycle_plot, 1)
+
         self.table = W.QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(['t, с', 'q₁*, °', 'q₂*, °'])
         self.table.horizontalHeader().setSectionResizeMode(W.QHeaderView.ResizeMode.Stretch)
         self.table.setAlternatingRowColors(True)
+        self.table.verticalHeader().setDefaultSectionSize(24)
         self.table.itemChanged.connect(self.invalidate_cycle_preview)
         self.cycle_tables = W.QTabWidget()
         self.cycle_tables.addTab(self.table, 'Исходные точки')
@@ -396,9 +509,13 @@ class Window(W.QMainWindow):
         self.joint_table.horizontalHeader().setSectionResizeMode(W.QHeaderView.ResizeMode.Stretch)
         self.joint_table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.joint_table.setAlternatingRowColors(True)
+        self.joint_table.verticalHeader().setDefaultSectionSize(24)
         self.cycle_tables.addTab(self.joint_table, 'Обобщённые q')
-        self.cycle_tables.setMaximumHeight(190)
-        l.addWidget(self.cycle_tables)
+        self.cycle_tables.addTab(self.cycle_plot, 'График q*')
+        self.cycle_tables.setTabToolTip(2, 'Показывает действующую циклограмму')
+        self.cycle_tables.setMinimumHeight(132)
+        self.cycle_tables.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Ignored)
+        l.addWidget(self.cycle_tables, 1)
         self.cycle_message = W.QLabel('График показывает применённые углы q*.')
         self.cycle_message.setWordWrap(True)
         self.cycle_message.setObjectName('subtitle')
@@ -406,10 +523,28 @@ class Window(W.QMainWindow):
         buttons = W.QHBoxLayout()
         buttons.addWidget(self.button('+ Строка', self.add_row))
         buttons.addWidget(self.button('− Строка', self.remove_row))
+        buttons.addWidget(self.button('Замкнуть', self.close_cycle))
         buttons.addStretch()
-        buttons.addWidget(self.button('Применить и начать цикл', self.apply_cycle))
-        l.addLayout(buttons)
-        self.bottom.addTab(panel, 'Циклограмма')
+        first = self.button('В начало', self.place_first)
+        first.setToolTip('Применить черновик, включить ПИД, обнулить Δq и журнал, поставить обе модели в первую точку на паузе')
+        buttons.addWidget(first)
+        apply = self.button('Применить · ПИД', self.apply_cycle)
+        apply.setObjectName('primary')
+        apply.setToolTip('Включить ПИД и начать отсчёт цикла с текущей позы, сохранив время и журнал')
+        buttons.addWidget(apply)
+        page = W.QWidget()
+        page.setStyleSheet('QPushButton { padding: 6px 4px; } QComboBox { padding: 3px; }'
+                            'QCheckBox { spacing: 4px; }')
+        layout = W.QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 4)
+        layout.setSpacing(3)
+        scroll = W.QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(panel)
+        layout.addWidget(scroll)
+        layout.addLayout(buttons)
+        self.bottom.addTab(page, 'Циклограмма')
+        self.bottom.currentChanged.connect(self.pick_changed)
         self.interpolation.currentIndexChanged.connect(self.invalidate_cycle_preview)
         self.loop.toggled.connect(self.invalidate_cycle_preview)
 
@@ -460,6 +595,10 @@ class Window(W.QMainWindow):
 
     def build_plots(self):
         self.curves = {}
+        self.colored_curves = [(self.arm, 'robot'), (self.path_curve, 'robot'),
+                               (self.target_arm, 'ref'), (self.target_path, 'ref'),
+                               (self.linear_arm, 'linear'), (self.linear_path, 'linear')]
+        self.colored_curves.extend((curve, 'ref') for curve in self.cycle_curves)
         self.snapshot_curves = []
         self.plot_widgets = []
         self.visibility_items = []
@@ -496,6 +635,8 @@ class Window(W.QMainWindow):
                         self.curves[field, j] = (curve, angle)
                         self.visibility_items.append((curve, required))
                         snap = plot.plot(pen=pg.mkPen(color, width=1, style=style))
+                        for line in (curve, snap):
+                            self.colored_curves.append((line, 'diff' if diff else source))
                         snap.setOpacity(.38)
                         self.snapshot_curves.append((snap, field, j, angle))
                         self.visibility_items.append((snap, required))
@@ -505,6 +646,59 @@ class Window(W.QMainWindow):
                 self.panel_hints.append((plot, hint, needs, ref is not None))
                 box.addWidget(plot, 1)
             self.plots.addTab(page, tab_title)
+
+    def apply_theme(self):
+        light = self.theme.currentIndex() == 1
+        self.colors = ({'robot': '#1264bd', 'ref': '#007454', 'linear': '#ae4a00'} if light
+                       else {k: v[1] for k, v in SOURCES.items()})
+        style = STYLE
+        if light:
+            for dark, pale in LIGHT_STYLE.items():
+                style = style.replace(dark, pale)
+        self.setStyleSheet(style)
+        ink = '#415572' if light else '#afc2dc'
+        background = '#ffffff' if light else '#111d2e'
+        for plot in [self.view, self.cycle_plot, *self.plot_widgets]:
+            plot.setBackground(background)
+            for name in ('bottom', 'left'):
+                axis = plot.getAxis(name)
+                axis.setPen(ink)
+                axis.setTextPen(ink)
+                axis.setLabel(axis.labelText, units=axis.labelUnits, color=ink)
+            item = plot.getPlotItem()
+            item.titleLabel.setText(item.titleLabel.text, color=ink)
+            if item.legend:
+                item.legend.setLabelTextColor(ink)
+        for group in (self.arm_checks, self.plot_checks):
+            for source, check in group.items():
+                check.setStyleSheet(f'QCheckBox {{ color: {self.colors[source]}; spacing: 4px; }} '
+                                    'QCheckBox:disabled { color: #78889c; }')
+        for curve, source in self.colored_curves:
+            pen = pg.mkPen(curve.opts['pen'])
+            color = self.colors.get(source, '#7035b2' if light else '#d1b3ff')
+            pen.setColor(QtGui.QColor(color))
+            curve.setPen(pen)
+            if curve.opts.get('symbol'):
+                curve.setSymbolPen(color)
+                curve.setSymbolBrush('#e9f4ff' if curve is self.arm else color)
+        self.cycle_marker.setPen(self.colors['ref'])
+        self.draft_points.setSymbolPen('#8c245b' if light else '#ffafd0')
+        self.draft_points.setSymbolBrush('#dc387c' if light else '#ea619c')
+        self.draw_workspace()
+        self.render()
+
+    def draw_workspace(self):
+        robot = self.sim.settings.robot
+        path = QtGui.QPainterPath()
+        path.setFillRule(QtCore.Qt.FillRule.OddEvenFill)
+        for radius in (robot.l1 + robot.l2, abs(robot.l1 - robot.l2)):
+            if radius:
+                path.addEllipse(QtCore.QPointF(), radius, radius)
+        self.zone.setPath(path)
+        light = self.theme.currentIndex() == 1
+        self.zone.setPen(pg.mkPen('#5786ad' if light else '#658eae', style=DASH))
+        self.zone.setBrush(pg.mkBrush(62, 151, 221, 28 if light else 24))
+        self.zone.setVisible(self.zone_check.isChecked())
 
     def sync_plane(self):
         robot = self.sim.settings.robot
@@ -516,7 +710,7 @@ class Window(W.QMainWindow):
                                           'Сохранено для вертикальной плоскости')
         view = (f'Вид сбоку  ·  g = {robot.g:g} м/с² вниз' if vertical else
                 'Вид сверху  ·  гравитационные моменты равны нулю')
-        self.subtitle.setText(view + '  ·  ДПТ  ·  ПИД  ·  Линеаризация')
+        self.subtitle.setText(view + ('  ·  Линеаризация' if self.sim.settings.linear_enabled else ''))
 
     def fill_controls(self):
         self.loading = True
@@ -531,7 +725,7 @@ class Window(W.QMainWindow):
         self.sync_plane()
         self.sync_lengths()
         self.fit_arm()
-        self.mode.setCurrentIndex(self.mode.findData(s.mode))
+        self.sync_mode()
         self.linear_check.setChecked(s.linear_enabled)
         self.independent_pid.setChecked(s.independent_pid)
         self.independent_pid.setEnabled(s.linear_enabled and s.mode == 'pid')
@@ -540,6 +734,7 @@ class Window(W.QMainWindow):
             self.params[f'linear_q_deg.{j}'].setEnabled(s.linear_reference == 'fixed')
         self.ff.setChecked(s.pid.feedforward)
         self.aw.setChecked(s.pid.antiwindup)
+        self.pick.setChecked(False)
         self.fill_cycle(s.trajectory)
         self.loading = False
 
@@ -619,6 +814,7 @@ class Window(W.QMainWindow):
         self.view.setRange(xRange=(-radius, radius), yRange=(-radius, radius), padding=.01)
 
     def refresh_geometry(self):
+        self.draw_workspace()
         tr = self.sim.settings.trajectory
         ts = np.linspace(0, tr.duration, 501)
         qs = np.array([tr.sample(t)[0] for t in ts])
@@ -644,11 +840,142 @@ class Window(W.QMainWindow):
         self.show_joint_points(tr)
         self.cycle_tables.setCurrentIndex(0)
 
+    def save_cycle(self):
+        try:
+            tr = self.editor_trajectory()
+            path, _ = W.QFileDialog.getSaveFileName(self, 'Сохранить циклограмму', 'cyclogram.json', 'JSON (*.json)')
+            if path:
+                write_json(path, asdict(tr))
+                self.statusBar().showMessage(f'Сохранена циклограмма из редактора · {path}')
+        except (ValueError, OSError, TypeError) as exc:
+            W.QMessageBox.warning(self, 'Ошибка сохранения циклограммы', str(exc))
+
+    def load_cycle(self):
+        path, _ = W.QFileDialog.getOpenFileName(self, 'Загрузить циклограмму', '', 'JSON (*.json)')
+        if not path:
+            return
+        try:
+            tr = load_trajectory(path, self.sim.settings.robot)
+        except (ValueError, OSError, TypeError, OverflowError) as exc:
+            W.QMessageBox.warning(self, 'Ошибка загрузки циклограммы', str(exc))
+            return
+        self.pick.setChecked(False)
+        self.fill_cycle(tr)
+        self.cycle_message.setText('Загружен черновик. Проверьте точки и нажмите «Применить · ПИД».')
+        self.statusBar().showMessage(f'Открыта циклограмма · {path}')
+
+    def new_xy(self):
+        self.joint_table.setRowCount(0)
+        self._editor_space = 'cartesian'
+        with QtCore.QSignalBlocker(self.input_space):
+            self.input_space.setCurrentIndex(self.input_space.findData('cartesian'))
+        self.update_cycle_headers()
+        self.table.setRowCount(0)
+        self.loop.setChecked(False)
+        self.pick_action.setCurrentIndex(0)
+        self.pick.setChecked(True)
+        self.pick_changed()
+
+    def pick_changed(self):
+        if self.pick.isChecked() and self._editor_space != 'cartesian':
+            self.input_space.setCurrentIndex(self.input_space.findData('cartesian'))
+            if self._editor_space != 'cartesian':
+                self.pick.setChecked(False)
+                return
+        active = self.pick.isChecked() and self.bottom.currentIndex() == 0
+        self.pick_action.setEnabled(active)
+        if not self.pick.isChecked() and self.cycle_message.text().startswith('Щёлкните'):
+            self.cycle_message.setText('Проверьте углы или примените циклограмму.')
+        self.view.viewport().setCursor(QtCore.Qt.CursorShape.CrossCursor if active else QtCore.Qt.CursorShape.ArrowCursor)
+        if active:
+            self.cycle_tables.setCurrentIndex(0)
+            self.cycle_message.setText('Щёлкните на плоскости. Розовые точки — черновик.')
+        self.update_markers()
+
+    def update_markers(self):
+        if not self.pick.isChecked() or self._editor_space != 'cartesian' or self.bottom.currentIndex() != 0:
+            self.draft_points.clear()
+            return
+        xy = []
+        for r in range(self.table.rowCount()):
+            try:
+                pair = [float(self.table.item(r, c).text().replace(',', '.')) for c in (1, 2)]
+                if np.all(np.isfinite(pair)):
+                    xy.append(pair)
+            except (ValueError, AttributeError):
+                continue
+        if xy:
+            self.draft_points.setData(*np.asarray(xy).T)
+        else:
+            self.draft_points.clear()
+
+    def plane_clicked(self, event):
+        if (not self.pick.isChecked() or self.bottom.currentIndex() != 0 or
+                event.button() != QtCore.Qt.MouseButton.LeftButton or event.double()):
+            return
+        vb = self.view.getViewBox()
+        if vb.sceneBoundingRect().contains(event.scenePos()):
+            p = vb.mapSceneToView(event.scenePos())
+            self.put_xy(p.x(), p.y())
+
+    def put_xy(self, x, y):
+        if self._editor_space != 'cartesian':
+            return
+        n = self.table.rowCount()
+        replace = self.pick_action.currentIndex() == 1
+        try:
+            self.sim.model.inverse_kinematics([x, y], self.elbow.currentData())
+            if replace:
+                r = self.table.currentRow()
+                if r < 0:
+                    raise ValueError('Выберите строку в таблице для замены точки.')
+            else:
+                r = n-1 if self.loop.isChecked() and n >= 2 else n
+                t = float(self.table.item(r-1, 0).text().replace(',', '.')) + 2 if r else 0.
+                if r < n:
+                    closing_time = float(self.table.item(r, 0).text().replace(',', '.')) + 2.
+                if not np.isfinite(t) or (r < n and not np.isfinite(closing_time)):
+                    raise ValueError('Проверьте время в таблице.')
+        except (ValueError, AttributeError) as exc:
+            self.cycle_message.setText(str(exc))
+            return
+        with QtCore.QSignalBlocker(self.table):
+            if not replace:
+                self.table.insertRow(r)
+                self.table.setItem(r, 0, W.QTableWidgetItem(f'{t:.12g}'))
+                if r < n:
+                    self.table.setItem(n, 0, W.QTableWidgetItem(f'{closing_time:.12g}'))
+            rows = [r]
+            if replace and self.loop.isChecked() and r in (0, n-1):
+                rows = [0, n-1]
+            for i in rows:
+                for c, value in enumerate((x, y), 1):
+                    self.table.setItem(i, c, W.QTableWidgetItem(f'{value:.12g}'))
+        self.cycle_tables.setCurrentIndex(0)
+        self.table.setCurrentCell(r, 1)
+        self.invalidate_cycle_preview()
+        self.cycle_message.setText(f'Точка {r+1} · x = {x:.4f} м, y = {y:.4f} м. Черновик.')
+
+    def close_cycle(self):
+        try:
+            points = self.read_cycle_points()
+            if len(points) < 2:
+                raise ValueError('Для замыкания добавьте минимум две точки.')
+            if points[-1][1:] != points[0][1:]:
+                points.append([points[-1][0]+2, *points[0][1:]])
+                self.write_cycle_points(points)
+            self.loop.setChecked(True)
+            self.invalidate_cycle_preview()
+        except ValueError as exc:
+            self.cycle_message.setText(str(exc))
+
     def update_cycle_headers(self):
         cartesian = self._editor_space == 'cartesian'
         self.table.setHorizontalHeaderLabels(['t, с', 'x*, м', 'y*, м'] if cartesian
                                             else ['t, с', 'q₁*, °', 'q₂*, °'])
         self.elbow.setEnabled(cartesian)
+        if not cartesian:
+            self.pick.setChecked(False)
 
     def write_cycle_points(self, points):
         old = self.table.blockSignals(True)
@@ -657,6 +984,7 @@ class Window(W.QMainWindow):
             for c, value in enumerate(row):
                 self.table.setItem(r, c, W.QTableWidgetItem(f'{value:.12g}'))
         self.table.blockSignals(old)
+        self.update_markers()
 
     def read_cycle_points(self):
         try:
@@ -677,18 +1005,22 @@ class Window(W.QMainWindow):
         for r, row in enumerate(points):
             for c, value in enumerate(row):
                 self.joint_table.setItem(r, c, W.QTableWidgetItem(f'{value:.8g}'))
-        self.cycle_message.setText('x, y → q рассчитаны. Интерполяция между узлами выполняется по углам; '
-                                   'график показывает применённое задание.' if tr.coordinate_space == 'cartesian'
+        self.cycle_message.setText('x, y → q рассчитаны. Между точками интерполируются углы.' if tr.coordinate_space == 'cartesian'
                                    else 'График показывает применённые углы q*.')
 
     def invalidate_cycle_preview(self, *_):
         self.joint_table.setRowCount(0)
-        self.cycle_message.setText('Черновик изменён. Нажмите «Рассчитать q» для проверки '
-                                   'или «Применить и начать цикл».')
+        self.update_markers()
+        self.cycle_message.setText('Черновик изменён. Проверьте углы или примените циклограмму.')
 
     def change_cycle_space(self, *_):
         target = self.input_space.currentData()
         if target == self._editor_space:
+            return
+        if not self.table.rowCount():
+            self._editor_space = target
+            self.update_cycle_headers()
+            self.invalidate_cycle_preview()
             return
         try:
             tr = self.editor_trajectory()
@@ -730,9 +1062,10 @@ class Window(W.QMainWindow):
             self.table.setItem(n, c, W.QTableWidgetItem(f'{value:g}'))
 
     def remove_row(self):
-        if self.table.rowCount() > 2:
+        if self.table.rowCount() > (0 if self.pick.isChecked() else 2):
             row = self.table.currentRow()
             self.table.removeRow(row if row >= 0 else self.table.rowCount()-1)
+            self.invalidate_cycle_preview()
 
     def cycle_preset(self):
         space, elbow = self._editor_space, self.elbow.currentData()
@@ -749,24 +1082,49 @@ class Window(W.QMainWindow):
             tr = Trajectory(points, tr.interpolation, tr.loop, 'cartesian', elbow)
         self.fill_cycle(tr)
         self.invalidate_cycle_preview()
-        self.statusBar().showMessage('Шаблон вставлен. Нажмите «Применить и начать цикл».')
+        self.statusBar().showMessage('Шаблон вставлен. Нажмите «Применить · ПИД».')
 
     def apply_cycle(self):
+        self.commit_cycle(False)
+
+    def place_first(self):
+        self.commit_cycle(True)
+
+    def commit_cycle(self, at_start):
         try:
             tr = self.editor_trajectory()
             s = self.collect_settings()
             s.trajectory = tr
-            self.sim.apply_settings(s, restart_trajectory=True)
+            s.mode = 'pid'
+            s.manual = [0., 0.]
+            if at_start:
+                s.initial_offset_deg = [0., 0.]
+                fresh = Simulation(s)
+                if self.running:
+                    self.toggle()
+                self.sim = fresh
+                self.budget = 0.
+            else:
+                self.sim.apply_settings(s, restart_trajectory=True)
+            for j in (0, 1):
+                for key in (('manual', 'initial_offset_deg') if at_start else ('manual',)):
+                    box = self.params[f'{key}.{j}']
+                    with QtCore.QSignalBlocker(box):
+                        box.setValue(0)
+                self.update_slider(self.manual_sliders[j], 0)
+            self.sync_mode()
+            self.pick.setChecked(False)
             self.show_joint_points(self.sim.settings.trajectory)
             self.refresh_geometry()
             self.render()
-            self.statusBar().showMessage('Новая циклограмма действует с текущего времени; положение робота сохранено.')
+            self.statusBar().showMessage('Первая точка · ПИД включён, Δq = 0, t = 0. Нажмите «Пуск».'
+                                         if at_start else 'ПИД включён. Новый цикл с текущей позы.')
         except (ValueError, AttributeError) as exc:
             W.QMessageBox.warning(self, 'Проверьте циклограмму', str(exc))
 
     def toggle(self):
         self.running = not self.running
-        self.start.setText('Ⅱ  Пауза' if self.running else '▶  Пуск')
+        self.start.setText('Пауза' if self.running else 'Пуск')
         self.last_wall = time.perf_counter()
         self.budget = 0.
 
@@ -847,7 +1205,7 @@ class Window(W.QMainWindow):
         for key, angles in readings:
             if key in arms and (key != 'linear' or sim.linear_valid):
                 deg = np.rad2deg(angles)
-                readout += f'   <font color="{SOURCES[key][1]}">q₁ {deg[0]:.1f}°   q₂ {deg[1]:.1f}°</font>'
+                readout += f'   <font color="{self.colors[key]}">q₁ {deg[0]:.1f}°   q₂ {deg[1]:.1f}°</font>'
                 break
         self.readout.setText(readout)
         phase = sim.t-sim.trajectory_origin
@@ -883,7 +1241,22 @@ class Window(W.QMainWindow):
         text += '\nВход: '+('ΔU, В' if s.mode != 'torque' else 'ΔM, Н·м')
         text += '\nСобственные значения замороженной A:\n'+nptext(np.linalg.eigvals(A))
         text += '\nПИД в эти матрицы не включён. Для LTV собственные значения не являются общим критерием устойчивости.'
+        if text == self._matrix_text:
+            return
+        self._matrix_text = text
+        vertical = self.matrices.verticalScrollBar()
+        horizontal = self.matrices.horizontalScrollBar()
+        y, x = vertical.value(), horizontal.value()
+        cursor = self.matrices.textCursor()
+        start, end = cursor.anchor(), cursor.position()
         self.matrices.setPlainText(text)
+        if start != end:
+            cursor = self.matrices.textCursor()
+            cursor.setPosition(min(start, len(text)))
+            cursor.setPosition(min(end, len(text)), QtGui.QTextCursor.MoveMode.KeepAnchor)
+            self.matrices.setTextCursor(cursor)
+        vertical.setValue(y)
+        horizontal.setValue(x)
 
     def sync_linear(self):
         self.sim.sync_linear()
@@ -932,7 +1305,10 @@ class Window(W.QMainWindow):
         if not path:
             return
         try:
-            s = Settings.from_dict(json.loads(Path(path).read_text(encoding='utf-8')))
+            data = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+            if isinstance(data, dict) and 'points' in data:
+                raise ValueError('Это отдельная циклограмма. Откройте её кнопкой «Загрузить» в редакторе.')
+            s = Settings.from_dict(data)
             if self.running:
                 self.toggle()
             self.sim = Simulation(s)
@@ -941,7 +1317,7 @@ class Window(W.QMainWindow):
             self.refresh_geometry()
             self.render()
             self.statusBar().showMessage('Настройки загружены. Начат новый опыт с t = 0.')
-        except (OSError, ValueError, TypeError) as exc:
+        except (OSError, ValueError, TypeError, OverflowError) as exc:
             self.loading = False
             W.QMessageBox.warning(self, 'Ошибка загрузки', str(exc))
 
@@ -983,12 +1359,32 @@ class Window(W.QMainWindow):
         Для x,y выберите ветвь локтя. «Рассчитать q» проверяет точки и показывает обобщённые углы.
         Между узлами интерполируются углы, поэтому путь рабочего органа может быть криволинейным.
         Правьте таблицу, затем нажмите
-        «Применить и начать цикл». Для периодического движения конечная поза должна совпадать
+        «Применить · ПИД». Для периодического движения конечная поза должна совпадать
         с начальной. Плавный профиль имеет нулевые скорости и ускорения в узлах.</p>
-        <p><b>Ручной режим:</b> выберите режим во вкладке ПИД или кнопками во вкладке «Ручное».
-        Прямой момент исключает двигатели, их инерцию и трение. При ручном напряжении ДПТ остаются.</p>
-        <p><b>Сравнение:</b> снимок кривых → изменить параметр → сброс → пуск.
-        Экспорт сохраняет CSV, графики PNG, настройки, журнал изменений и матрицы модели.</p>
+        <h3>Управление и запуск</h3>
+        <p>Вверху окна выберите <b>Управление</b>. В ручных режимах ПИД отключён.
+        Вводите напряжения или моменты на вкладке «Ручное». Прямой момент исключает ДПТ,
+        инерцию роторов и трение. При смене режима ручные поля обнуляются.</p>
+        <p><b>Применить · ПИД</b> включает слежение с текущей позы. <b>В начало</b>
+        применяет таблицу, обнуляет начальные отклонения и журнал, ставит обе модели в первую точку
+        на паузе. Затем нажмите «Пуск».</p>
+        <p><b>Рабочая зона</b> показывает достижимые положения. <b>Новая x,y</b> очищает
+        черновик. Щёлкайте в зоне, исправьте время в таблице. Для правки существующих узлов
+        включите «Точки мышью», выберите «Заменить» и строку. «Замкнуть» возвращает к первой точке.</p>
+        <p><b>Рассчитать ПИД по формулам</b> на вкладке ПИД ставит опыт на паузу.
+        Задайте частоту, затухание и дополнительный полюс. Проверка относится к текущей позе в покое.
+        После применения проверьте ошибки и насыщение на всём движении.</p>
+        <h3>Файлы и сравнение</h3>
+        <p><b>Сохранить настройки</b> записывает в JSON параметры, режим и применённую циклограмму.
+        Положение, время, история и правки черновика туда не входят.</p>
+        <p><b>Открыть</b> загружает настройки и начинает новый опыт при t = 0 на паузе.
+        Для обмена только траекторией используйте «Сохранить» и «Загрузить» внутри «Циклограммы».
+        Они работают с черновиком и сохраняют параметры робота.</p>
+        <p><b>Снимок кривых</b> оставляет текущий прогон в памяти бледными линиями.
+        Измените параметр, нажмите «Сброс» и «Пуск». Повторное нажатие удаляет снимок.</p>
+        <p><b>Экспорт опыта</b> ставит расчёт на паузу после выбора папки. В отдельную подпапку
+        записываются CSV сигналов и точек, PNG графиков и окна, JSON настроек, циклограммы,
+        журнала событий, метрик и матриц. Если есть снимок, сохраняются его данные и параметры.</p>
         <p><b>Углы:</b> q₁ от оси +x против часовой стрелки; q₂ — относительно первого звена.
         Ось y вверх, гравитация вниз. Механические упоры и столкновения не моделируются.</p>
         <p><b>Линеаризация:</b> по движению — нестационарная модель из PDF; фиксированная
