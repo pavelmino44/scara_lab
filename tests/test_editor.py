@@ -176,3 +176,47 @@ def test_pid_preview_and_apply(window, monkeypatch):
     np.testing.assert_allclose(w.sim.settings.pid.kp, [101.3723, 29.4906])
     np.testing.assert_allclose(w.sim.settings.pid.kd, [7.9762, .5408], atol=1e-4)
     assert w.sim.events[-1]['kind'] == 'pid_reset'
+
+
+def test_manual_pause_marker_and_resume_without_applying_draft(window):
+    w = window
+    w.lin_ref.setCurrentIndex(w.lin_ref.findData('fixed'))
+    w.params['linear_q_deg.0'].setValue(12.3)
+    w.params['linear_q_deg.1'].setValue(48.5)
+    assert w.sim.settings.linear_q_deg == [12.3, 48.5]
+    w.sim.run(.25)
+    w.render()
+    position = w.cycle_marker.value()
+    pose = w.sim.state[:2].copy()
+    w.mode.setCurrentIndex(1)
+    w.table.item(1, 1).setText('bad draft')
+    w.params['manual.0'].setValue(3.)
+    w.sim.run(.06)
+    w.render()
+    assert w.cycle_marker.value() == position
+    assert 'Циклограмма на паузе' in w.live_note.text()
+    assert not w.lin_ref.isEnabled() and w.lin_ref.currentData() == 'fixed'
+    assert not w.params['linear_q_deg.0'].isEnabled()
+    np.testing.assert_array_equal(w.sim.fixed_pose, pose)
+    w.linear_check.setChecked(False)
+    w.resume_pid.click()
+    assert w.sim.settings.mode == 'pid'
+    assert w.lin_ref.isEnabled() and w.lin_ref.currentData() == 'fixed'
+    assert w.params['linear_q_deg.0'].isEnabled() and w.linear_check.isChecked()
+    assert w.sim.settings.linear_q_deg == [12.3, 48.5]
+    assert w.table.item(1, 1).text() == 'bad draft'
+    w.single_step()
+    assert w.cycle_marker.value() == pytest.approx(position+.01)
+
+
+def test_manual_temporary_reference_and_top_switch(window):
+    w = window
+    w.linear_check.setChecked(False)
+    w.mode.setCurrentIndex(2)
+    assert w.lin_ref.currentData() == 'fixed'
+    w.linear_check.setChecked(True)
+    w.single_step()
+    w.mode.setCurrentIndex(0)
+    assert w.lin_ref.currentData() == 'trajectory' and w.lin_ref.isEnabled()
+    assert not w.sim.settings.linear_enabled and not w.linear_check.isChecked()
+    assert w.sim.fixed_pose is None

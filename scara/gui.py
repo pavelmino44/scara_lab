@@ -402,8 +402,31 @@ class Window(W.QMainWindow):
             self.manual_sliders.append(slider)
         self.zero_button = self.button('Обнулить оба воздействия', self.zero_manual)
         col.addWidget(self.zero_button)
-        col.addWidget(self.button('К циклограмме и ПИД', self.apply_cycle))
+        self.resume_pid = self.button('Возобновить ПИД', lambda: self.mode.setCurrentIndex(self.mode.findData('pid')))
+        self.resume_pid.setToolTip('Продолжить действующую циклограмму с места остановки. Черновик останется в редакторе.')
+        col.addWidget(self.resume_pid)
         col.addStretch()
+
+    def sync_linear_controls(self):
+        """Show the effective manual pose without copying it into the saved PID settings."""
+        s = self.sim.settings
+        manual = s.mode != 'pid'
+        with QtCore.QSignalBlocker(self.linear_check):
+            self.linear_check.setChecked(s.linear_enabled)
+        self.independent_pid.setEnabled(not manual and s.linear_enabled)
+        with QtCore.QSignalBlocker(self.lin_ref):
+            self.lin_ref.setCurrentIndex(self.lin_ref.findData('fixed' if manual else s.linear_reference))
+        self.lin_ref.setEnabled(not manual)
+        self.lin_ref.setToolTip('Опора зафиксирована при входе в ручной режим.' if manual else '')
+        angles = np.rad2deg(self.sim.fixed_pose) if manual else s.linear_q_deg
+        for j, angle in enumerate(angles):
+            box = self.params[f'linear_q_deg.{j}']
+            with QtCore.QSignalBlocker(box):
+                # A continuous path can accumulate rotations beyond ±360°.
+                extent = max(360., abs(float(angle)))
+                box.setRange(-extent, extent)
+                box.setValue(float(angle))
+            box.setEnabled(not manual and s.linear_reference == 'fixed')
 
     def sync_mode(self):
         s = self.sim.settings
@@ -411,12 +434,13 @@ class Window(W.QMainWindow):
             self.mode.setCurrentIndex(self.mode.findData(s.mode))
         automatic = s.mode == 'pid'
         self.controls.setTabEnabled(2, automatic)
-        self.independent_pid.setEnabled(automatic and s.linear_enabled)
+        self.sync_linear_controls()
+        self.resume_pid.setEnabled(not automatic)
         self.zero_button.setEnabled(not automatic)
         self.manual_note.setText({
             'pid': 'Работает ПИД. Для ручного ввода выберите напряжение или момент вверху окна.',
-            'voltage': 'ПИД отключён. Напряжения ограничены пределами ДПТ.',
-            'torque': 'ПИД и ДПТ отключены. Моменты приложены прямо к суставам.'
+            'voltage': 'Циклограмма на паузе. ПИД отключён. Напряжения ограничены пределами ДПТ.',
+            'torque': 'Циклограмма на паузе. ПИД и ДПТ отключены. Моменты приложены прямо к суставам.'
         }[s.mode])
         for j, slider in enumerate(self.manual_sliders):
             box = self.params[f'manual.{j}']
@@ -432,10 +456,10 @@ class Window(W.QMainWindow):
         self.sync_mode()
         if self.sim.settings.mode != 'pid':
             self.controls.setCurrentIndex(3)
-            self.statusBar().showMessage('Ручное управление. Оба воздействия обнулены.')
+            self.statusBar().showMessage('Циклограмма приостановлена. Ручные команды обнулены.')
         else:
             self.controls.setCurrentIndex(2)
-            self.statusBar().showMessage('ПИД включён. Используется действующая циклограмма.')
+            self.statusBar().showMessage('ПИД включён. Циклограмма продолжена с места остановки.')
 
     def tune_pid(self):
         if self.running:
@@ -754,12 +778,7 @@ class Window(W.QMainWindow):
         self.sync_lengths()
         self.fit_arm()
         self.sync_mode()
-        self.linear_check.setChecked(s.linear_enabled)
         self.independent_pid.setChecked(s.independent_pid)
-        self.independent_pid.setEnabled(s.linear_enabled and s.mode == 'pid')
-        self.lin_ref.setCurrentIndex(self.lin_ref.findData(s.linear_reference))
-        for j in (0, 1):
-            self.params[f'linear_q_deg.{j}'].setEnabled(s.linear_reference == 'fixed')
         self.ff.setChecked(s.pid.feedforward)
         self.aw.setChecked(s.pid.antiwindup)
         self.pick.setChecked(False)
@@ -769,6 +788,9 @@ class Window(W.QMainWindow):
     def collect_settings(self):
         data = self.sim.settings.to_dict()
         for key, box in self.params.items():
+            # Locked boxes display the manual pose. Keep the PID values at full precision.
+            if key.startswith('linear_q_deg.') and (data['mode'] != 'pid' or box is not self.sender()):
+                continue
             parts = key.split('.')
             obj = data
             for part in parts[:-1]:
@@ -781,7 +803,8 @@ class Window(W.QMainWindow):
         data['mode'] = self.mode.currentData()
         data['independent_pid'] = self.independent_pid.isChecked()
         data['linear_enabled'] = self.linear_check.isChecked()
-        data['linear_reference'] = self.lin_ref.currentData()
+        if self.sim.settings.mode == 'pid':
+            data['linear_reference'] = self.lin_ref.currentData()
         data['pid']['feedforward'] = self.ff.isChecked()
         data['pid']['antiwindup'] = self.aw.isChecked()
         return Settings.from_dict(data)
@@ -806,10 +829,7 @@ class Window(W.QMainWindow):
                         self.cycle_message.setText(str(exc))
                 if robot.l1+robot.l2 > self.visible_reach:
                     self.fit_arm()
-            self.independent_pid.setEnabled(settings.linear_enabled and settings.mode == 'pid')
-            fixed = settings.linear_reference == 'fixed'
-            for j in (0, 1):
-                self.params[f'linear_q_deg.{j}'].setEnabled(fixed)
+            self.sync_linear_controls()
             self.refresh_geometry()
             self.statusBar().showMessage(f'Параметры применены при t = {self.sim.t:.2f} с.')
             self.render()
@@ -1127,6 +1147,7 @@ class Window(W.QMainWindow):
             s.manual = [0., 0.]
             if at_start:
                 s.initial_offset_deg = [0., 0.]
+                s.linear_enabled = self.sim.pid_linear_enabled
                 fresh = Simulation(s)
                 if self.running:
                     self.toggle()
@@ -1159,6 +1180,7 @@ class Window(W.QMainWindow):
 
     def reset(self):
         self.sim.reset()
+        self.sync_linear_controls()
         self.reset_clock()
         self.render()
         self.statusBar().showMessage('Новый опыт: время и журнал обнулены; параметры сохранены.')
@@ -1280,11 +1302,16 @@ class Window(W.QMainWindow):
                 readout += f'   <font color="{self.colors[key]}">q₁ {deg[0]:.1f}°   q₂ {deg[1]:.1f}°</font>'
                 break
         self.readout.setText(readout)
-        phase = sim.t-sim.trajectory_origin
+        elapsed = sim.trajectory_time(sim.t)
         tr = sim.settings.trajectory
-        self.cycle_marker.setValue(phase % tr.duration if tr.loop else min(phase, tr.duration))
+        phase = elapsed % tr.duration if tr.loop else min(elapsed, tr.duration)
+        self.cycle_marker.setValue(phase)
         mode = {'pid': 'ПИД → ДПТ', 'voltage': 'Ручное напряжение', 'torque': 'Прямой момент'}[sim.settings.mode]
         note = mode
+        if sim.settings.mode != 'pid':
+            note += f'  ·  Циклограмма на паузе ({phase:.2f} с)'
+            if sim.settings.linear_enabled:
+                note += '  ·  Опора фиксирована'
         if self.snapshot:
             note += '\nБледные линии — снимок предыдущего опыта.'
         if sim.settings.linear_enabled and not sim.linear_valid:
@@ -1439,7 +1466,11 @@ class Window(W.QMainWindow):
         <p>Вверху окна выберите <b>Управление</b>. В ручных режимах ПИД отключён.
         Вводите напряжения или моменты на вкладке «Ручное». Прямой момент исключает ДПТ,
         инерцию роторов и трение. При смене режима ручные поля обнуляются.</p>
-        <p><b>Применить · ПИД</b> включает слежение с текущей позы. <b>В начало</b>
+        <p>При переходе на ручное управление время циклограммы останавливается.
+        Опора линеаризации фиксируется в фактической позе робота. Время опыта продолжает идти.
+        «Возобновить ПИД» или выбор ПИД вверху возвращает прежние настройки линеаризации
+        и продолжает цикл с места остановки. Черновик остаётся в редакторе.</p>
+        <p><b>Применить · ПИД</b> начинает цикл заново с текущей позы. <b>В начало</b>
         применяет таблицу, обнуляет начальные отклонения и журнал, ставит обе модели в первую точку
         на паузе. Затем нажмите «Пуск».</p>
         <p><b>Рабочая зона</b> показывает достижимые положения. <b>Новая x,y</b> очищает

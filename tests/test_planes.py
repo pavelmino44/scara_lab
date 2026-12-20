@@ -24,8 +24,8 @@ def test_free_motion():
     sim = Simulation(Settings(robot=Robot(plane='horizontal'),mode='torque'))
     start = sim.state.copy()
     sim.run(.3)
-    # A moving Taylor reference need not preserve equilibria away from it.
-    np.testing.assert_allclose(sim.state[:6], start[:6], atol=1e-12)
+    # Manual control fixes the reference even if PID uses a moving trajectory.
+    np.testing.assert_allclose(sim.state, start, atol=1e-12)
     fixed = Simulation(Settings(robot=Robot(plane='horizontal'), mode='torque',
                                 linear_reference='fixed'))
     fixed.run(.3)

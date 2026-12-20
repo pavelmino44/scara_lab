@@ -73,10 +73,19 @@ def solve_mass(m11, m12, m22, b1, b2):
     return (b1-m12*x2)/m11, x2
 
 
+@dataclass(frozen=True)
+class _ManualPause:
+    # Keep unwrapped elapsed time (a closed path can accumulate full turns).
+    elapsed: float
+    pose: tuple[float, float]
+    pid_linear_enabled: bool
+
+
 class Simulation:
     def __init__(self, settings=None):
         self.settings = copy.deepcopy(settings or Settings())
         self.settings.validate()
+        self._pause = None
         self.reset()
 
     def reset(self):
@@ -85,9 +94,13 @@ class Simulation:
         self.trajectory_origin = 0.
         self.reset_controllers()
         self.linear_command = np.zeros(2)
-        q, _, _ = self.reference(0)
+        q, _, _ = self.settings.trajectory.sample(0.)
         q = q + np.deg2rad(self.settings.initial_offset_deg)
         self.state = np.r_[q, np.zeros(4), q, np.zeros(4)]
+        enabled = self.pid_linear_enabled
+        self._pause = None
+        if self.settings.mode != 'pid':
+            self._pause = _ManualPause(0., tuple(q.tolist()), enabled)
         self.linear_valid = True
         self.command = np.zeros(2)
         self.raw_command = np.zeros(2)
@@ -112,6 +125,14 @@ class Simulation:
         settings = copy.deepcopy(settings)
         settings.validate()
         old = self.settings
+        if settings.mode != 'pid':
+            if self._pause is None or restart_trajectory:
+                elapsed = 0. if restart_trajectory else self.trajectory_time(self.t)
+                self._pause = _ManualPause(elapsed, tuple(self.state[:2].tolist()), self.pid_linear_enabled)
+        elif self._pause is not None:
+            self.trajectory_origin = self.t-self._pause.elapsed
+            settings.linear_enabled = self.pid_linear_enabled
+            self._pause = None
         if old.mode != settings.mode:
             if 'torque' in (old.mode, settings.mode):
                 self.state[4:6] = 0.
@@ -126,14 +147,36 @@ class Simulation:
             self.reset_controllers()
         self.events.append({'t_s': self.t, 'kind': 'parameter_change',
                             'restart_trajectory': restart_trajectory,
+                            'trajectory_time_s': self.trajectory_time(self.t),
                             'settings': settings.to_dict(), 'state': self.state.tolist()})
 
+    @property
+    def pid_linear_enabled(self):
+        return self._pause.pid_linear_enabled if self._pause is not None else self.settings.linear_enabled
+
+    def trajectory_time(self, t):
+        """Cycle clock, independent of advancing plant time during manual control."""
+        return self._pause.elapsed if self._pause is not None else t-self.trajectory_origin
+
     def reference(self, t):
-        return self.settings.trajectory.sample(t-self.trajectory_origin)
+        q, v, a = self.settings.trajectory.sample(self.trajectory_time(t))
+        if self._pause is not None:
+            return q, np.zeros(2), np.zeros(2)
+        return q, v, a
+
+    @property
+    def fixed_pose(self):
+        """Effective expansion point in radians, or None for a moving PID reference."""
+        if self._pause is not None:
+            return self._pause.pose
+        if self.settings.linear_reference == 'fixed':
+            return tuple(map(math.radians, self.settings.linear_q_deg))
+        return None
 
     def linear_reference(self, t):
-        if self.settings.linear_reference == 'fixed':
-            return np.deg2rad(self.settings.linear_q_deg), np.zeros(2), np.zeros(2)
+        pose = self.fixed_pose
+        if pose is not None:
+            return np.array(pose), np.zeros(2), np.zeros(2)
         return self.reference(t)
 
     def _actuator(self):
@@ -179,9 +222,8 @@ class Simulation:
         e1, e2 = n1*m.ke[0], n2*m.ke[1]
         j1, j2 = (n1*n1*m.J[0], n2*n2*m.J[1]) if motor_mode else (0., 0.)
         b1, b2 = (n1*n1*m.b[0], n2*n2*m.b[1]) if motor_mode else (0., 0.)
-        fixed = None
-        if s.linear_reference == 'fixed':
-            fixed = tuple(map(math.radians, s.linear_q_deg)), (0., 0.), (0., 0.)
+        pose = self.fixed_pose
+        fixed = (pose, (0., 0.), (0., 0.)) if pose is not None else None
 
         def derivative(t, y):
             q1, q2, v1, v2, i1, i2, x1, x2, w1, w2, il1, il2 = y.tolist()
@@ -202,7 +244,7 @@ class Simulation:
                 return out
 
             # Linear model at the same time and reference as the original matrix form.
-            qr, vr, ar = fixed or s.trajectory.components(t-self.trajectory_origin)
+            qr, vr, ar = fixed or s.trajectory.components(self.trajectory_time(t))
             m11, m12, m22 = model.mass_entries(qr[1])
             m11 += j1
             m22 += j2
@@ -249,8 +291,8 @@ class Simulation:
         # Split at cyclogram knots (especially important for step interpolation).
         tr = self.settings.trajectory
         knots = []
-        if self.settings.linear_reference == 'trajectory' and self.settings.linear_enabled:
-            phase = self.t-self.trajectory_origin
+        if self.fixed_pose is None and self.settings.linear_enabled:
+            phase = self.trajectory_time(self.t)
             cycle = np.floor(phase/tr.duration) if tr.loop else 0
             for offset in (cycle, cycle+1) if tr.loop else (0,):
                 knots.extend(self.trajectory_origin+offset*tr.duration+tr._t)
@@ -353,7 +395,9 @@ class Simulation:
                 writer.writerow(headers)
                 writer.writerows(points)
         write_json(dest/'events.json', {'initial_settings': self.initial_settings,
-                   'trajectory_origin_s': self.trajectory_origin, 'events': self.events})
+                   'trajectory_origin_s': self.trajectory_origin,
+                   'trajectory_time_s': self.trajectory_time(self.t),
+                   'trajectory_paused': self._pause is not None, 'events': self.events})
         write_json(dest/'metrics.json', self.metrics())
         qr, vr, ar = self.linear_reference(self.t)
         A1, A2, A3 = self.model.linearize(qr, vr, ar)
