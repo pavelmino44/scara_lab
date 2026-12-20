@@ -1,4 +1,5 @@
 """Joint/Cartesian waypoint input, converted to a joint-space cyclogram."""
+from bisect import bisect_right
 from dataclasses import dataclass, field
 import numpy as np
 from .model import Dynamics
@@ -61,6 +62,11 @@ class Trajectory:
                 self._cycle_delta = 2*np.pi*np.round((self._q[-1]-self._q[0])/(2*np.pi))
                 self._q[-1] = self._q[0]+self._cycle_delta
 
+        # Cached Python numbers avoid allocating small NumPy arrays at each RK stage.
+        self._times = self._t.tolist()
+        self._turns = self._cycle_delta.tolist()
+        self._angles = None if self._q is None else self._q.tolist()
+
     def joint_points(self):
         if self._q is None:
             raise ValueError('Для координатной циклограммы сначала задайте геометрию: rebuild(robot).')
@@ -71,26 +77,36 @@ class Trajectory:
         return float(self._t[-1])
 
     def sample(self, t):
-        if self._q is None:
+        q, v, a = self.components(t)
+        return np.array(q), np.array(v), np.array(a)
+
+    def components(self, t):
+        """The same interpolation as sample(), with scalar pairs for the integrator."""
+        if self._angles is None:
             raise ValueError('Координатная циклограмма не связана с длинами звеньев.')
-        shift = np.zeros(2)
+        t = float(t)
+        duration = self._times[-1]
+        cycles = 0
         if self.loop and t >= 0:
-            shift = np.floor(t/self.duration)*self._cycle_delta
-            t = t % self.duration
-        if t < 0 or t >= self.duration:
-            return self._q[0 if t < 0 else -1].copy(), np.zeros(2), np.zeros(2)
-        j = min(np.searchsorted(self._t, t, side='right')-1, len(self._t)-2)
-        T = self._t[j+1]-self._t[j]
-        s = (t-self._t[j])/T
-        d = self._q[j+1]-self._q[j]
+            cycles, t = divmod(t, duration)
+        if t < 0 or t >= duration:
+            return tuple(self._angles[0 if t < 0 else -1]), (0., 0.), (0., 0.)
+        j = bisect_right(self._times, t)-1
+        T = self._times[j+1]-self._times[j]
+        s = (t-self._times[j])/T
+        x, y = self._angles[j]
+        nx, ny = self._angles[j+1]
+        dx, dy = nx-x, ny-y
         if self.interpolation == 'step':
-            return self._q[j].copy()+shift, np.zeros(2), np.zeros(2)
-        if self.interpolation == 'linear':
-            return self._q[j]+s*d+shift, d/T, np.zeros(2)
-        r = 10*s**3 - 15*s**4 + 6*s**5
-        dr = (30*s**2 - 60*s**3 + 30*s**4)/T
-        ddr = (60*s - 180*s**2 + 120*s**3)/T**2
-        return self._q[j]+r*d+shift, dr*d, ddr*d
+            r = dr = ddr = 0.
+        elif self.interpolation == 'linear':
+            r, dr, ddr = s, 1/T, 0.
+        else:
+            r = 10*s**3 - 15*s**4 + 6*s**5
+            dr = (30*s**2 - 60*s**3 + 30*s**4)/T
+            ddr = (60*s - 180*s**2 + 120*s**3)/T**2
+        return ((x+r*dx+cycles*self._turns[0], y+r*dy+cycles*self._turns[1]),
+                (dr*dx, dr*dy), (ddr*dx, ddr*dy))
 
 
 def load_trajectory(path, robot):

@@ -4,6 +4,7 @@ from dataclasses import asdict, dataclass, field
 import copy
 import csv
 import json
+import math
 from pathlib import Path
 import numpy as np
 from .model import Robot, Motors, Dynamics
@@ -60,6 +61,16 @@ class Settings:
 
 def write_json(path, data):
     Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
+
+
+def solve_mass(m11, m12, m22, b1, b2):
+    """Solve a symmetric positive-definite two-joint system by elimination."""
+    factor = m12/m11
+    pivot = m22-factor*m12
+    if pivot <= 0:
+        raise np.linalg.LinAlgError("Некорректная матрица инерции.")
+    x2 = (b2-factor*b1)/pivot
+    return (b1-m12*x2)/m11, x2
 
 
 class Simulation:
@@ -154,38 +165,67 @@ class Simulation:
         else:
             self.linear_command = self.command.copy()
 
-    def rhs(self, t, y):
+    def _held_dynamics(self):
+        """Prepare constants once for all RK stages of a controller sample."""
         s, model = self.settings, self.model
-        q, v, i = y[:2], y[2:4], y[4:6]
-        m, gain, inertia, damping = self._actuator()
         motor_mode = s.mode != 'torque'
-        if motor_mode:
-            M = model.mass(q)+np.diag(inertia)
-            a = np.linalg.solve(M, gain*i-model.coriolis(q, v)-model.gravity(q)-damping*v)
-            di = (self.command-m['R']*i-m['ke']*m['n']*v)/m['L']
-        else:
-            a = np.linalg.solve(model.mass(q), self.command-model.coriolis(q, v)-model.gravity(q))
-            di = np.zeros(2)
-        out = np.zeros(12)
-        out[:6] = np.r_[v, a, di]
-        if s.linear_enabled and self.linear_valid:
-            qr, vr, ar = self.linear_reference(t)
-            M, D, K = model.linearize(qr, vr, ar)
-            ql, vl, il = y[6:8], y[8:10], y[10:12]
-            mr = model.inverse(qr, vr, ar)
+        m = s.motors
+        u1, u2 = tuple(map(float, self.command))
+        ul1, ul2 = tuple(map(float, self.linear_command)) if s.mode == 'pid' and s.independent_pid else (u1, u2)
+        n1, n2 = m.n
+        r1, r2 = m.R
+        l1, l2 = m.L
+        g1, g2 = n1*m.kt[0], n2*m.kt[1]
+        e1, e2 = n1*m.ke[0], n2*m.ke[1]
+        j1, j2 = (n1*n1*m.J[0], n2*n2*m.J[1]) if motor_mode else (0., 0.)
+        b1, b2 = (n1*n1*m.b[0], n2*n2*m.b[1]) if motor_mode else (0., 0.)
+        fixed = None
+        if s.linear_reference == 'fixed':
+            fixed = tuple(map(math.radians, s.linear_q_deg)), (0., 0.), (0., 0.)
+
+        def derivative(t, y):
+            q1, q2, v1, v2, i1, i2, x1, x2, w1, w2, il1, il2 = y.tolist()
             if motor_mode:
-                M = M+np.diag(inertia)
-                D = D+np.diag(damping)
-                mr = mr+inertia*ar+damping*vr
-                tau = gain*il
-                u = self.linear_command if s.mode == 'pid' and s.independent_pid else self.command
-                dil = (u-m['R']*il-m['ke']*m['n']*vl)/m['L']
+                tau1, tau2 = g1*i1, g2*i2
+                di1, di2 = (u1-r1*i1-e1*v1)/l1, (u2-r2*i2-e2*v2)/l2
             else:
-                tau = self.command
-                dil = np.zeros(2)
-            al = ar+np.linalg.solve(M, tau-mr-D@(vl-vr)-K@(ql-qr))
-            out[6:] = np.r_[vl, al, dil]
-        return out
+                tau1, tau2 = u1, u2
+                di1 = di2 = 0.
+            m11, m12, m22 = model.mass_entries(q2)
+            c1, c2 = model.coriolis_pair(q2, v1, v2)
+            h1, h2 = model.gravity_pair(q1, q2)
+            a1, a2 = solve_mass(m11+j1, m12, m22+j2,
+                                tau1-c1-h1-b1*v1, tau2-c2-h2-b2*v2)
+            out = np.zeros(12)
+            out[:6] = v1, v2, a1, a2, di1, di2
+            if not (s.linear_enabled and self.linear_valid):
+                return out
+
+            # Linear model at the same time and reference as the original matrix form.
+            qr, vr, ar = fixed or s.trajectory.components(t-self.trajectory_origin)
+            m11, m12, m22 = model.mass_entries(qr[1])
+            m11 += j1
+            m22 += j2
+            c1, c2 = model.coriolis_pair(qr[1], *vr)
+            h1, h2 = model.gravity_pair(*qr)
+            mr1 = m11*ar[0]+m12*ar[1]+c1+h1+b1*vr[0]
+            mr2 = m12*ar[0]+m22*ar[1]+c2+h2+b2*vr[1]
+            (d11, d12, d21), (k11, k12, k21, k22) = model.jacobian_entries(qr, vr, ar)
+            dq1, dq2 = x1-qr[0], x2-qr[1]
+            dv1, dv2 = w1-vr[0], w2-vr[1]
+            if motor_mode:
+                tau1, tau2 = g1*il1, g2*il2
+                di1, di2 = (ul1-r1*il1-e1*w1)/l1, (ul2-r2*il2-e2*w2)/l2
+            da1, da2 = solve_mass(m11, m12, m22,
+                tau1-mr1-(d11+b1)*dv1-d12*dv2-k11*dq1-k12*dq2,
+                tau2-mr2-d21*dv1-b2*dv2-k21*dq1-k22*dq2)
+            out[6:] = w1, w2, ar[0]+da1, ar[1]+da2, di1, di2
+            return out
+
+        return derivative
+
+    def rhs(self, t, y):
+        return self._held_dynamics()(t, np.asarray(y, dtype=float))
 
     def step(self, dt=None):
         """One controller sample; internal RK4 steps end at reference knots."""
@@ -215,16 +255,18 @@ class Simulation:
             for offset in (cycle, cycle+1) if tr.loop else (0,):
                 knots.extend(self.trajectory_origin+offset*tr.duration+tr._t)
         cuts = sorted({float(k) for k in knots if self.t+1e-10 < k < end-1e-10})+[end]
+        rhs = self._held_dynamics()
         for stop in cuts:
-            count = max(1, int(np.ceil((stop-self.t)/hmax)))
+            # Avoid an occasional eleventh substep from cancellation in (t + dt) - t.
+            count = nsteps if len(cuts) == 1 else max(1, math.ceil((stop-self.t)/hmax))
             h = (stop-self.t)/count
             for _ in range(count):
                 t, y = self.t, self.state
                 # Left limit at a discontinuity; the next step sees its right limit.
-                k1 = self.rhs(t, y)
-                k2 = self.rhs(t+h/2, y+h*k1/2)
-                k3 = self.rhs(t+h/2, y+h*k2/2)
-                k4 = self.rhs(np.nextafter(t+h, t), y+h*k3)
+                k1 = rhs(t, y)
+                k2 = rhs(t+h/2, y+h*k1/2)
+                k3 = rhs(t+h/2, y+h*k2/2)
+                k4 = rhs(np.nextafter(t+h, t), y+h*k3)
                 candidate = y+h*(k1+2*k2+2*k3+k4)/6
                 if not np.all(np.isfinite(candidate[:6])) or np.max(np.abs(candidate[2:6])) > 1e5:
                     raise FloatingPointError("Система разошлась. Уменьшите усиления/шаг или нагрузку.")

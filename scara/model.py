@@ -3,6 +3,7 @@
 The unequal-length case is an explicit uniform-rod extension. At l1=l2 it
 reduces exactly to the PDF. q1 is absolute, q2 relative, positive CCW.
 """
+from math import cos, sin
 from dataclasses import dataclass, field
 import numpy as np
 
@@ -64,43 +65,62 @@ class Dynamics:
         a3 = p.m2 * p.l2**2 / 3
         return a1, a2, a3, a2 / 2, a3
 
-    def mass(self, q):
+    def mass_entries(self, q2):
+        """Upper triangle of the symmetric 2×2 inertia matrix."""
         a1, a2, a3, a4, a5 = self.coefficients()
-        c = np.cos(q[1])
-        return np.array([[a1 + a2*c, a3 + a4*c], [a3 + a4*c, a5]])
+        c = cos(q2)
+        return a1+a2*c, a3+a4*c, a5
+
+    def mass(self, q):
+        m11, m12, m22 = self.mass_entries(q[1])
+        return np.array([[m11, m12], [m12, m22]])
+
+    def _velocity_factor(self, q2):
+        return self.p.m2*self.p.l1*self.p.l2*sin(q2)
 
     def B(self, q, v):
-        k = self.p.m2*self.p.l1*self.p.l2
-        s = np.sin(q[1])
-        return s*np.array([[-k*v[1], -k*v[1]/2], [k*v[0]/2, 0.]])
+        k = self._velocity_factor(q[1])
+        return np.array([[-k*v[1], -k*v[1]/2], [k*v[0]/2, 0.]])
+
+    def coriolis_pair(self, q2, v1, v2):
+        k = self._velocity_factor(q2)
+        return -k*(v1+.5*v2)*v2, .5*k*v1*v1
 
     def coriolis(self, q, v):
-        return self.B(q, v) @ v
+        return np.array(self.coriolis_pair(q[1], *v))
+
+    def gravity_coefficients(self):
+        p = self.p
+        return (p.m1/2+p.m2)*p.in_plane_g*p.l1, p.m2*p.in_plane_g*p.l2/2
+
+    def gravity_pair(self, q1, q2):
+        c1, c2 = self.gravity_coefficients()
+        g2 = c2*cos(q1+q2)
+        return c1*cos(q1)+g2, g2
 
     def gravity(self, q):
-        p = self.p
-        c1 = (p.m1/2 + p.m2)*p.in_plane_g*p.l1
-        c2 = p.m2*p.in_plane_g*p.l2/2
-        return np.array([c1*np.cos(q[0]) + c2*np.cos(q[0]+q[1]),
-                         c2*np.cos(q[0]+q[1])])
+        return np.array(self.gravity_pair(*q))
 
     def inverse(self, q, v, a):
         return self.mass(q) @ a + self.coriolis(q, v) + self.gravity(q)
 
+    def jacobian_entries(self, q, v, a):
+        """Row-major entries of A2 and A3. The lower right entry of A2 is zero."""
+        _, k, _, k2, _ = self.coefficients()
+        s, c = sin(q[1]), cos(q[1])
+        c1, c2 = self.gravity_coefficients()
+        h = -c2*sin(q[0]+q[1])
+        d11, d12, d21 = -s*k*v[1], -s*k*(v[0]+v[1]), s*k*v[0]
+        k11 = -c1*sin(q[0])+h
+        k12 = h-s*(k*a[0]+k2*a[1])-c*(k*v[0]+k2*v[1])*v[1]
+        k22 = h-k2*s*a[0]+k2*c*v[0]**2
+        return (d11, d12, d21), (k11, k12, h, k22)
+
     def linearize(self, q, v, a):
         """Return A1, A2, A3 = Jacobians of F(q,v,a), not of acceleration."""
-        _, k, _, k2, _ = self.coefficients()
-        b1, b2 = -k, k2
-        s, c = np.sin(q[1]), np.cos(q[1])
-        A2 = s*np.array([[b1*v[1], b1*v[0]-2*b2*v[1]], [2*b2*v[0], 0.]])
-        p = self.p
-        c1 = (p.m1/2+p.m2)*p.in_plane_g*p.l1
-        c2 = p.m2*p.in_plane_g*p.l2/2
-        h = -c2*np.sin(q[0]+q[1])
-        A3 = np.array([[-c1*np.sin(q[0])+h, h], [h, h]])
-        A3[:, 1] += [-s*(k*a[0]+k2*a[1]) + c*(b1*v[0]*v[1]-b2*v[1]**2),
-                     -k2*s*a[0]+b2*c*v[0]**2]
-        return self.mass(q), A2, A3
+        (d11, d12, d21), (k11, k12, k21, k22) = self.jacobian_entries(q, v, a)
+        return (self.mass(q), np.array([[d11, d12], [d21, 0.]]),
+                np.array([[k11, k12], [k21, k22]]))
 
     def state_matrices(self, q, v, a, motors=None):
         """4-state torque model or 6-state voltage model; PID excluded."""

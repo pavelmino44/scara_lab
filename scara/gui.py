@@ -2,6 +2,8 @@
 from dataclasses import asdict
 from datetime import datetime
 import json
+from itertools import islice, takewhile
+from operator import itemgetter
 from pathlib import Path
 import time
 import numpy as np
@@ -62,15 +64,29 @@ QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 6px; ba
 '''
 
 
+def display_samples(ts, values, limit=800):
+    """Bound live paint costs. Keep real extrema in time order and both endpoints."""
+    n = len(ts)
+    if n <= limit:
+        return ts, values
+    width = (2*n+limit-1)//limit
+    count = n//width
+    blocks = values[:count*width].reshape(count, width)
+    starts = np.arange(count)*width
+    lo = starts + blocks.argmin(axis=1)
+    hi = starts + blocks.argmax(axis=1)
+    # Do not draw a line across a gap in the linear model.
+    indices = np.column_stack((np.minimum(lo, hi), np.maximum(lo, hi))).ravel()
+    indices = np.concatenate(([0], indices, np.arange(count*width, n), [n-1]))
+    return ts[indices], values[indices]
+
+
 class Window(W.QMainWindow):
     def __init__(self, settings=None):
         super().__init__()
         self.sim = Simulation(settings)
         self.loading = True
         self.running = False
-        self.budget = 0.
-        self.last_wall = time.perf_counter()
-        self.last_render = 0.
         self.snapshot = None
         self.params = {}
         self.setWindowTitle('SCARA Lab · Динамика и управление')
@@ -121,6 +137,14 @@ class Window(W.QMainWindow):
             self.speed.addItem(f'{value:g}×', value)
         self.speed.setCurrentIndex(3)
         bar.addWidget(self.speed)
+        self.rate_label = W.QLabel()
+        self.rate_label.setMinimumWidth(92)
+        self.rate_label.setObjectName('subtitle')
+        self.rate_label.setToolTip('Фактическая скорость = прошедшее модельное время / время по секундомеру. '
+                                   'При 1× цикл из 8 с должен занимать 8 с, при 2× — 4 с.')
+        bar.addWidget(self.rate_label)
+        self.speed.currentIndexChanged.connect(self.reset_clock)
+        self.reset_clock()
         bar.addStretch()
         bar.addWidget(self.button('Сохранить настройки', self.save_settings))
         bar.addWidget(self.button('Открыть', self.load_settings))
@@ -210,6 +234,7 @@ class Window(W.QMainWindow):
         column.addWidget(self.plots, 1)
         body.addWidget(right)
         self.build_plots()
+        self.plots.currentChanged.connect(self.render_history)
         body.setSizes([330, 650, 540])
         layout.addWidget(body, 1)
         self.statusBar().showMessage('Пауза. Параметры применяются сразу; циклограмма — по кнопке.')
@@ -221,7 +246,7 @@ class Window(W.QMainWindow):
         self.timer = QtCore.QTimer(self)
         self.timer.setTimerType(QtCore.Qt.TimerType.PreciseTimer)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(16)
+        self.timer.start(8)
         QtGui.QShortcut(QtGui.QKeySequence('Space'), self, activated=self.toggle)
 
     @staticmethod
@@ -595,6 +620,7 @@ class Window(W.QMainWindow):
 
     def build_plots(self):
         self.curves = {}
+        self.plot_pages = {}
         self.colored_curves = [(self.arm, 'robot'), (self.path_curve, 'robot'),
                                (self.target_arm, 'ref'), (self.target_path, 'ref'),
                                (self.linear_arm, 'linear'), (self.linear_path, 'linear')]
@@ -621,6 +647,7 @@ class Window(W.QMainWindow):
                 plot.setLabel('left', title, units=unit)
                 plot.showGrid(x=True, y=True, alpha=.2)
                 self.plot_widgets.append(plot)
+                self.plot_pages[plot] = page
                 angle = unit.startswith('°')
                 if robot == 'q_rad':
                     self.angle_plot = plot
@@ -633,6 +660,7 @@ class Window(W.QMainWindow):
                     for j, style in enumerate((SOLID, DASH), 1):
                         curve = plot.plot(pen=pg.mkPen(color, width={'robot':3,'linear':2,'ref':1}[source], style=style))
                         self.curves[field, j] = (curve, angle)
+                        self.plot_pages[curve] = page
                         self.visibility_items.append((curve, required))
                         snap = plot.plot(pen=pg.mkPen(color, width=1, style=style))
                         for line in (curve, snap):
@@ -1103,7 +1131,7 @@ class Window(W.QMainWindow):
                 if self.running:
                     self.toggle()
                 self.sim = fresh
-                self.budget = 0.
+                self.reset_clock()
             else:
                 self.sim.apply_settings(s, restart_trajectory=True)
             for j in (0, 1):
@@ -1125,12 +1153,13 @@ class Window(W.QMainWindow):
     def toggle(self):
         self.running = not self.running
         self.start.setText('Пауза' if self.running else 'Пуск')
-        self.last_wall = time.perf_counter()
-        self.budget = 0.
+        self.reset_clock()
+        if not self.running:
+            self.render()
 
     def reset(self):
         self.sim.reset()
-        self.budget = 0.
+        self.reset_clock()
         self.render()
         self.statusBar().showMessage('Новый опыт: время и журнал обнулены; параметры сохранены.')
 
@@ -1150,29 +1179,75 @@ class Window(W.QMainWindow):
             W.QMessageBox.warning(self, 'Моделирование остановлено', str(exc))
             return False
 
+    def reset_clock(self, *_):
+        # A speed change starts a new timing interval; never replay debt at the old rate.
+        self.last_wall = self.measure_wall = time.perf_counter()
+        self.last_render = self.last_plot = 0.
+        self.measure_sim = self.sim.t
+        self.budget = 0.
+        self.actual_rate = None
+        self.rate_label.setText('Факт —' if self.running else 'Пауза')
+
     def tick(self):
+        if not self.running:
+            return
         now = time.perf_counter()
-        elapsed = min(now-self.last_wall, .1)
+        rate = self.speed.currentData()
+        dt = self.sim.settings.control_dt
+        elapsed = max(0., now-self.last_wall)
         self.last_wall = now
-        if self.running:
-            self.budget = min(self.budget+elapsed*self.speed.currentData(), .25)
-            deadline = now+.012
-            while self.budget >= self.sim.settings.control_dt and time.perf_counter() < deadline:
-                step = self.sim.settings.control_dt
-                if not self.safe_step():
-                    break
-                self.budget -= step
-        if now-self.last_render >= .08:
-            self.render()
+        # Wall time sets the number of complete samples. Cap catch-up after a stall,
+        # without skipping any plant integration or controller updates.
+        self.budget = min(self.budget + elapsed*rate, max(.25*rate, 2*dt))
+        deadline = now + .014
+        while self.budget + 1e-12 >= dt:
+            if not self.safe_step():
+                return
+            self.budget = max(0., self.budget-dt)
+            if time.perf_counter() >= deadline:
+                break
+
+        elapsed = now-self.measure_wall
+        if elapsed >= max(1., 2*dt/rate):
+            self.actual_rate = (self.sim.t-self.measure_sim)/elapsed
+            self.measure_sim, self.measure_wall = self.sim.t, now
+            self.rate_label.setText(f'Факт {self.actual_rate:.2f}×')
+        # When behind, give computation priority over repainting the same signals.
+        behind = self.budget >= max(dt, rate*.025)
+        if now-self.last_render >= (.08 if behind else .04):
+            graphs_due = now-self.last_plot >= (.20 if behind else .10)
+            self.render(history=graphs_due)
             self.last_render = now
+            if graphs_due:
+                self.last_plot = now
 
     @staticmethod
     def values(rows, key, j):
         if key == 'linear_difference':
-            return np.array([r[f'q_rad_{j}']-r[f'q_linear_rad_{j}'] for r in rows])
-        return np.array([r[f'{key}_{j}'] for r in rows])
+            return (Window.values(rows, 'q_rad', j)-Window.values(rows, 'q_linear_rad', j))
+        return np.fromiter(map(itemgetter(f'{key}_{j}'), rows), dtype=float, count=len(rows))
 
-    def render(self):
+    def render_history(self, *_):
+        sim = self.sim
+        # Restrict work to the visible time window, even across control period changes.
+        left = max(0., sim.t-20.)
+        rows = list(takewhile(lambda row: row['t_s'] >= left, reversed(sim.history)))
+        rows.reverse()
+        if not rows:
+            return
+        active = self.plots.currentWidget()
+        ts = np.fromiter(map(itemgetter('t_s'), rows), dtype=float, count=len(rows))
+        for (key, j), (curve, angular) in self.curves.items():
+            if self.plot_pages[curve] is not active or not curve.isVisible():
+                continue
+            vals = self.values(rows, key, j)
+            x, y = display_samples(ts, vals) if self.running else (ts, vals)
+            curve.setData(x, np.rad2deg(y) if angular else y, connect='finite')
+        for plot in self.plot_widgets:
+            if self.plot_pages[plot] is active:
+                plot.setXRange(left, max(5., sim.t), padding=.01)
+
+    def render(self, history=True):
         sim = self.sim
         self.update_visibility()
         q = sim.state[:2]
@@ -1185,20 +1260,17 @@ class Window(W.QMainWindow):
             self.linear_arm.setData(xy[:, 0], xy[:, 1])
         else:
             self.linear_arm.clear()
-        # Slice the deque from its end; do not scan a 20-minute log each frame.
-        from itertools import islice
-        window = int(20/sim.settings.control_dt)+2
-        rows = list(islice(reversed(sim.history), window))[::-1]
-        ts = np.array([r['t_s'] for r in rows])
-        self.path_curve.setData([r['x_m'] for r in rows], [r['y_m'] for r in rows])
-        self.linear_path.setData([r['x_linear_m'] for r in rows], [r['y_linear_m'] for r in rows], connect='finite')
-        stride = max(1, len(rows)//1400)
-        rows, ts = rows[::stride], ts[::stride]
-        for (key, j), (curve, angular) in self.curves.items():
-            vals = self.values(rows, key, j)
-            curve.setData(ts, np.rad2deg(vals) if angular else vals, connect='finite')
-        for plot in self.plot_widgets:
-            plot.setXRange(max(0., sim.t-20), max(5., sim.t), padding=.01)
+        # Refresh the tip traces with the arm, even between graph repaints.
+        stride = max(1, round(.02/sim.settings.control_dt))
+        recent = islice(reversed(sim.history), 0, stride*1001, stride)
+        trace = list(takewhile(lambda row: row['t_s'] >= sim.t-20., recent))
+        trace.reverse()
+        for path, xkey, ykey in ((self.path_curve, 'x_m', 'y_m'),
+                                (self.linear_path, 'x_linear_m', 'y_linear_m')):
+            if path.isVisible():
+                path.setData([r[xkey] for r in trace], [r[ykey] for r in trace], connect='finite')
+        if history:
+            self.render_history()
         arms = self.selected(self.arm_checks)
         readings = [('robot', q), ('linear', sim.state[6:8]), ('ref', qr)]
         readout = f't = {sim.t:.2f} с'
@@ -1221,10 +1293,10 @@ class Window(W.QMainWindow):
             note += '\nОтклонение от опоры > 0.3 рад: точность линеаризации может быть низкой.'
         if sim.history[-1]['saturated']:
             note += '\nДостигнут предел напряжения ДПТ.'
-        if self.budget > .1:
+        if self.actual_rate is not None and self.actual_rate < .93*self.speed.currentData() and self.budget >= sim.settings.control_dt:
             note += '\nРасчёт медленнее заданной скорости; физический шаг сохранён.'
         self.live_note.setText(note)
-        if self.bottom.currentIndex() == 1:
+        if history and self.bottom.currentIndex() == 1:
             self.update_matrices()
 
     def update_matrices(self):
@@ -1279,6 +1351,7 @@ class Window(W.QMainWindow):
             self.snapshot = None
             for curve, *_ in self.snapshot_curves:
                 curve.clear()
+            self.render()
             self.statusBar().showMessage('Снимок удалён.')
             return
         self.snapshot = {'rows': list(self.sim.history), 'settings': self.sim.settings.to_dict()}
@@ -1289,6 +1362,7 @@ class Window(W.QMainWindow):
         for curve, key, j, angular in self.snapshot_curves:
             vals = self.values(rows, key, j)
             curve.setData(ts, np.rad2deg(vals) if angular else vals, connect='finite')
+        self.render()
         self.statusBar().showMessage('Снимок сохранён. Измените параметры, сбросьте время и сравните новый прогон.')
 
     def save_settings(self):
@@ -1312,7 +1386,7 @@ class Window(W.QMainWindow):
             if self.running:
                 self.toggle()
             self.sim = Simulation(s)
-            self.budget = 0.
+            self.reset_clock()
             self.fill_controls()
             self.refresh_geometry()
             self.render()
@@ -1391,7 +1465,11 @@ class Window(W.QMainWindow):
         точка — линеаризация при q̇*=q̈*=0. При больших отклонениях её результат может сильно отличаться.</p>
         <p>Настройки ДПТ и механизма учебные. Изменение массы или длины во время движения —
         мгновенная смена параметров модели с сохранением q, q̇, i; энергия при этом не обязана сохраняться.</p>
-        <p>Space — пуск/пауза. Если расчёт не успевает, модель идёт медленнее реального времени.
+        <p><b>Скорость</b> задаёт отношение модельного времени к реальному. Цикл в 8 с
+        при 1× занимает около 8 с, при 2× — 4 с, при 4× — 2 с.
+        «Факт» показывает измеренное отношение за последнюю секунду или дольше при редких шагах.
+        Если компьютер не успевает, фактическое значение будет ниже. Период ПИД и шаг RK4 сохраняются.</p>
+        <p>Space — пуск/пауза.
         Журнал хранит последние 120001 отсчёт (около 20 минут при периоде ПИД 0.01 с).</p>'''
 
 
