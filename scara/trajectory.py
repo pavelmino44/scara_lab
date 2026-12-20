@@ -40,6 +40,12 @@ class Trajectory:
         self._cycle_delta = np.zeros(2)
         if self.coordinate_space == 'joint':
             self._q = np.deg2rad(p[:, 1:])
+            if robot is not None:
+                for index, q2 in enumerate(self._q[:, 1], 1):
+                    robot.check_q2(q2, f'Циклограмма, строка {index}')
+                # Roundoff only. The three interpolation laws never overshoot a knot.
+                limit = robot.q2_limit
+                self._q[:, 1] = np.clip(self._q[:, 1], -limit, limit)
             if self.loop:
                 self._cycle_delta = 2*np.pi*np.round((self._q[-1]-self._q[0])/(2*np.pi))
                 self._q[-1] = self._q[0]+self._cycle_delta

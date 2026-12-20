@@ -3,7 +3,7 @@
 The unequal-length case is an explicit uniform-rod extension. At l1=l2 it
 reduces exactly to the PDF. q1 is absolute, q2 relative, positive CCW.
 """
-from math import cos, sin
+from math import cos, sin, radians
 from dataclasses import dataclass, field
 import numpy as np
 
@@ -16,6 +16,19 @@ class Robot:
     l2: float = 0.5
     g: float = 9.81
     plane: str = 'vertical'
+    q2_limit_deg: float = 165.
+
+    @property
+    def q2_limit(self):
+        return radians(self.q2_limit_deg)
+
+    @property
+    def inner_radius(self):
+        return (self.l1**2+self.l2**2+2*self.l1*self.l2*cos(self.q2_limit))**.5
+
+    def check_q2(self, q2, label):
+        if abs(q2) > self.q2_limit+1e-10:
+            raise ValueError(f'{label}: q₂ = {np.rad2deg(q2):.5g}°, предел ±{self.q2_limit_deg:g}°.')
 
     @property
     def in_plane_g(self):
@@ -25,6 +38,9 @@ class Robot:
     def validate(self):
         if self.plane not in ('vertical', 'horizontal'):
             raise ValueError('Неизвестная плоскость движения.')
+        if (isinstance(self.q2_limit_deg, bool) or not isinstance(self.q2_limit_deg, (float, int))
+                or not 1 <= self.q2_limit_deg <= 179):
+            raise ValueError('Предел |q₂| должен быть от 1° до 179°.')
         vals = np.array([self.m1, self.m2, self.l1, self.l2, self.g])
         if not np.all(np.isfinite(vals)) or np.any(vals[:4] <= 0) or self.g < 0:
             raise ValueError("Массы и длины должны быть положительными; g ≥ 0.")
@@ -152,8 +168,7 @@ class Dynamics:
     def inverse_kinematics(self, xy, elbow='positive', reference=None):
         """Tip coordinates -> relative joint angles (rad), with explicit branch.
 
-        reference selects equivalent 2*pi turns, not a different elbow branch.
-        At the folded equal-length origin q1 is free; keep its reference value.
+        Only q1 may accumulate full turns. The elbow has symmetric stops.
         """
         xy = np.asarray(xy, dtype=float)
         if xy.shape != (2,) or not np.all(np.isfinite(xy)):
@@ -166,21 +181,18 @@ class Dynamics:
                 raise ValueError('Опорные углы обратной кинематики должны быть конечными.')
         p = self.p
         radius = float(np.hypot(*xy))
-        inner, outer = abs(p.l1-p.l2), p.l1+p.l2
+        inner, outer = p.inner_radius, p.l1+p.l2
         tolerance = 1e-10*max(outer, 1.)
         if radius < inner-tolerance or radius > outer+tolerance:
             raise ValueError(f'Точка ({xy[0]:.6g}, {xy[1]:.6g}) м недостижима: '
-                             f'r = {radius:.6g} м; допустимо {inner:.6g} ≤ r ≤ {outer:.6g} м.')
+                             f'r = {radius:.6g} м, допустимо {inner:.6g} ≤ r ≤ {outer:.6g} м '
+                             f'при |q₂| ≤ {p.q2_limit_deg:g}°.')
         cosine = np.clip((xy@xy-p.l1**2-p.l2**2)/(2*p.l1*p.l2), -1., 1.)
-        q2 = (1 if elbow == 'positive' else -1)*np.arccos(cosine)
-        if radius <= tolerance and inner <= tolerance:
-            q1 = 0. if reference is None else float(reference[0])
-        else:
-            q1 = np.arctan2(xy[1], xy[0])-np.arctan2(p.l2*np.sin(q2), p.l1+p.l2*np.cos(q2))
-        q = np.array([q1, q2])
+        q2 = (1 if elbow == 'positive' else -1)*min(np.arccos(cosine), p.q2_limit)
+        q1 = np.arctan2(xy[1], xy[0])-np.arctan2(p.l2*np.sin(q2), p.l1+p.l2*np.cos(q2))
         if reference is not None:
-            q += 2*np.pi*np.round((reference-q)/(2*np.pi))
-        return q
+            q1 += 2*np.pi*np.round((reference[0]-q1)/(2*np.pi))
+        return np.array([q1, q2])
 
     def energy(self, q, v, currents=None, motors=None):
         p = self.p

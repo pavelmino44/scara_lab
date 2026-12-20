@@ -141,7 +141,8 @@ def test_live_link_geometry_and_reach():
     assert w.length_sliders['l1'].value() == 650
     assert w.sim.t == t
     np.testing.assert_array_equal(w.sim.state, state)
-    assert '0.300' in w.reach_label.text()
+    inner = np.hypot(.65 + .35*np.cos(np.deg2rad(165)), .35*np.sin(np.deg2rad(165)))
+    assert f'{inner:.3f}' in w.reach_label.text()
     for arm in (w.arm, w.linear_arm, w.target_arm):
         xy = np.column_stack(arm.getData())
         np.testing.assert_allclose(np.linalg.norm(np.diff(xy, axis=0), axis=1), [.65, .35])

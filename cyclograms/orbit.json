@@ -1,0 +1,33 @@
+{
+  "points": [
+    [
+      0,
+      0.55,
+      0
+    ],
+    [
+      2,
+      0,
+      0.55
+    ],
+    [
+      4,
+      -0.55,
+      0
+    ],
+    [
+      6,
+      0,
+      -0.55
+    ],
+    [
+      8,
+      0.55,
+      0
+    ]
+  ],
+  "interpolation": "quintic",
+  "loop": true,
+  "coordinate_space": "cartesian",
+  "elbow": "negative"
+}

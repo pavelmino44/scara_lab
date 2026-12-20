@@ -1,0 +1,217 @@
+{
+  "initial_settings": {
+    "robot": {
+      "m1": 1.0,
+      "m2": 0.35,
+      "l1": 0.5,
+      "l2": 0.5,
+      "g": 9.81,
+      "plane": "vertical",
+      "q2_limit_deg": 165.0
+    },
+    "motors": {
+      "R": [
+        2.0,
+        2.0
+      ],
+      "L": [
+        0.02,
+        0.02
+      ],
+      "kt": [
+        0.12,
+        0.12
+      ],
+      "ke": [
+        0.12,
+        0.12
+      ],
+      "n": [
+        20.0,
+        20.0
+      ],
+      "J": [
+        0.0002,
+        0.0002
+      ],
+      "b": [
+        0.0001,
+        0.0001
+      ],
+      "umax": [
+        24.0,
+        24.0
+      ]
+    },
+    "pid": {
+      "kp": [
+        65.0,
+        45.0
+      ],
+      "ki": [
+        20.0,
+        15.0
+      ],
+      "kd": [
+        16.0,
+        9.0
+      ],
+      "derivative_filter": 0.02,
+      "antiwindup": true,
+      "feedforward": false
+    },
+    "trajectory": {
+      "points": [
+        [
+          0,
+          20,
+          60
+        ],
+        [
+          1,
+          50,
+          20
+        ],
+        [
+          5,
+          50,
+          20
+        ]
+      ],
+      "interpolation": "step",
+      "loop": false,
+      "coordinate_space": "joint",
+      "elbow": "positive"
+    },
+    "mode": "pid",
+    "manual": [
+      0.0,
+      0.0
+    ],
+    "integration_dt": 0.001,
+    "control_dt": 0.01,
+    "initial_offset_deg": [
+      0.0,
+      0.0
+    ],
+    "independent_pid": true,
+    "linear_enabled": false,
+    "linear_reference": "trajectory",
+    "linear_q_deg": [
+      20.0,
+      60.0
+    ]
+  },
+  "trajectory_origin_s": 0.0,
+  "trajectory_time_s": 4.999999999999938,
+  "trajectory_paused": false,
+  "events": [
+    {
+      "t_s": 0.0,
+      "kind": "reset",
+      "settings": {
+        "robot": {
+          "m1": 1.0,
+          "m2": 0.35,
+          "l1": 0.5,
+          "l2": 0.5,
+          "g": 9.81,
+          "plane": "vertical",
+          "q2_limit_deg": 165.0
+        },
+        "motors": {
+          "R": [
+            2.0,
+            2.0
+          ],
+          "L": [
+            0.02,
+            0.02
+          ],
+          "kt": [
+            0.12,
+            0.12
+          ],
+          "ke": [
+            0.12,
+            0.12
+          ],
+          "n": [
+            20.0,
+            20.0
+          ],
+          "J": [
+            0.0002,
+            0.0002
+          ],
+          "b": [
+            0.0001,
+            0.0001
+          ],
+          "umax": [
+            24.0,
+            24.0
+          ]
+        },
+        "pid": {
+          "kp": [
+            65.0,
+            45.0
+          ],
+          "ki": [
+            20.0,
+            15.0
+          ],
+          "kd": [
+            16.0,
+            9.0
+          ],
+          "derivative_filter": 0.02,
+          "antiwindup": true,
+          "feedforward": false
+        },
+        "trajectory": {
+          "points": [
+            [
+              0,
+              20,
+              60
+            ],
+            [
+              1,
+              50,
+              20
+            ],
+            [
+              5,
+              50,
+              20
+            ]
+          ],
+          "interpolation": "step",
+          "loop": false,
+          "coordinate_space": "joint",
+          "elbow": "positive"
+        },
+        "mode": "pid",
+        "manual": [
+          0.0,
+          0.0
+        ],
+        "integration_dt": 0.001,
+        "control_dt": 0.01,
+        "initial_offset_deg": [
+          0.0,
+          0.0
+        ],
+        "independent_pid": true,
+        "linear_enabled": false,
+        "linear_reference": "trajectory",
+        "linear_q_deg": [
+          20.0,
+          60.0
+        ]
+      }
+    }
+  ]
+}

@@ -13,7 +13,7 @@ def test_inverse_kinematics_round_trip(elbow, lengths):
     model = Dynamics(Robot(l1=lengths[0], l2=lengths[1]))
     rng = np.random.default_rng(42)
     for _ in range(50):
-        q = rng.uniform(-np.pi, np.pi, 2)
+        q = rng.uniform([-np.pi, -model.p.q2_limit], [np.pi, model.p.q2_limit])
         xy = model.forward(q)[-1]
         recovered = model.inverse_kinematics(xy, elbow)
         assert np.allclose(model.forward(recovered)[-1], xy, atol=1e-12)
@@ -30,9 +30,11 @@ def test_unreachable_and_invalid_points(xy):
 @pytest.mark.parametrize('elbow', ['positive', 'negative'])
 def test_folded_origin_and_stretched_boundary(elbow):
     model = Dynamics()
-    q = model.inverse_kinematics([0, 0], elbow, [.7, 0])
-    assert q[0] == pytest.approx(.7)
-    assert np.allclose(model.forward(q)[-1], 0, atol=1e-14)
+    with pytest.raises(ValueError, match='недостижима'):
+        model.inverse_kinematics([0, 0], elbow, [.7, 0])
+    q = model.inverse_kinematics([model.p.inner_radius, 0], elbow, [.7, 20.])
+    assert abs(q[1]) == pytest.approx(model.p.q2_limit)
+    assert np.allclose(model.forward(q)[-1], [model.p.inner_radius, 0], atol=1e-14)
     q = model.inverse_kinematics([1, 0], elbow)
     assert np.allclose(q, 0)
 

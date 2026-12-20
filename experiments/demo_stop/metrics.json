@@ -1,0 +1,17 @@
+{
+  "time_span_s": [
+    0.0,
+    2.0
+  ],
+  "samples": 201,
+  "rmse_deg": [
+    0.2172671264471581,
+    19.0169095584654
+  ],
+  "max_abs_error_deg": [
+    0.7121367442779769,
+    19.99999999999999
+  ],
+  "saturation_fraction": 0.0,
+  "linear_valid": true
+}

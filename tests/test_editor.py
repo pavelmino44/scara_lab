@@ -220,3 +220,55 @@ def test_manual_temporary_reference_and_top_switch(window):
     assert w.lin_ref.currentData() == 'trajectory' and w.lin_ref.isEnabled()
     assert not w.sim.settings.linear_enabled and not w.linear_check.isChecked()
     assert w.sim.fixed_pose is None
+
+
+def test_live_limit_and_workspace(window):
+    w = window
+    box = w.params['robot.q2_limit_deg']
+    box.setValue(120)
+    assert '0.500' in w.reach_label.text()
+    assert not w.zone.path().contains(QtCore.QPointF(.45, 0))
+    assert w.zone.path().contains(QtCore.QPointF(.55, 0))
+    box.setValue(50)
+    assert box.value() == w.sim.settings.robot.q2_limit_deg == 120
+    assert 'строка 1' in w.statusBar().currentMessage()
+    w.params['initial_offset_deg.1'].setValue(70)
+    assert w.params['initial_offset_deg.1'].value() == 0
+    w.new_xy()
+    w.put_xy(.4, 0)
+    assert w.table.rowCount() == 0
+    w.put_xy(.5, 0)
+    assert w.table.rowCount() == 1
+
+
+def test_dialog_paths_and_save_load(window, tmp_path, monkeypatch):
+    from pathlib import Path
+    from scara import paths
+    monkeypatch.setattr(paths, 'ROOT', tmp_path/'root')
+    monkeypatch.chdir(tmp_path)
+    w = window
+    calls = []
+    def save(parent, label, name, filters):
+        calls.append(Path(name))
+        return name, filters
+    def load(parent, label, name, filters):
+        assert Path(name) == calls[-1].parent
+        return str(calls[-1]), filters
+    monkeypatch.setattr(W.QFileDialog, 'getSaveFileName', save)
+    monkeypatch.setattr(W.QFileDialog, 'getOpenFileName', load)
+    monkeypatch.setattr(W.QFileDialog, 'getExistingDirectory',
+                        lambda parent, label, name: calls.append(Path(name)) or '')
+    w.params['robot.q2_limit_deg'].setValue(150)
+    w.save_settings()
+    w.params['robot.q2_limit_deg'].setValue(160)
+    w.load_settings()
+    assert w.sim.settings.robot.q2_limit_deg == 150
+    w.save_cycle()
+    w.new_xy()
+    w.load_cycle()
+    assert w.table.rowCount() == 5
+    w.export()
+    assert calls == [paths.ROOT/'settings/scara_settings.json', paths.ROOT/'cyclograms/cyclogram.json',
+                     paths.ROOT/'experiments']
+    assert all(p.exists() for p in calls)
+    assert not paths.experiment_path().exists()

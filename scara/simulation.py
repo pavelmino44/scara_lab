@@ -41,6 +41,10 @@ class Settings:
             a = np.asarray(getattr(self, key))
             if a.shape != (2,) or not np.all(np.isfinite(a)):
                 raise ValueError(f"{key}: нужны два конечных числа.")
+        initial_q2 = self.trajectory.components(0.)[0][1]+math.radians(self.initial_offset_deg[1])
+        self.robot.check_q2(initial_q2, 'Начальная поза с учётом Δq₂')
+        if self.linear_reference == 'fixed':
+            self.robot.check_q2(math.radians(self.linear_q_deg[1]), 'Фиксированная опора')
         if not (1e-5 <= self.integration_dt <= .01 and .001 <= self.control_dt <= .1):
             raise ValueError("Шаг RK4: 0.00001–0.01 с; шаг ПИД: 0.001–0.1 с.")
 
@@ -96,6 +100,8 @@ class Simulation:
         self.linear_command = np.zeros(2)
         q, _, _ = self.settings.trajectory.sample(0.)
         q = q + np.deg2rad(self.settings.initial_offset_deg)
+        limit = self.settings.robot.q2_limit
+        q[1] = np.clip(q[1], -limit, limit)
         self.state = np.r_[q, np.zeros(4), q, np.zeros(4)]
         enabled = self.pid_linear_enabled
         self._pause = None
@@ -125,6 +131,12 @@ class Simulation:
         settings = copy.deepcopy(settings)
         settings.validate()
         old = self.settings
+        if settings.robot.q2_limit_deg < old.robot.q2_limit_deg:
+            settings.robot.check_q2(self.state[1], 'Текущая поза')
+            if old.linear_enabled and settings.linear_enabled and self.linear_valid and old.mode == settings.mode:
+                settings.robot.check_q2(self.state[7], 'Поза линейной модели')
+            if self._pause is not None and settings.mode != 'pid':
+                settings.robot.check_q2(self._pause.pose[1], 'Зафиксированная опора')
         if settings.mode != 'pid':
             if self._pause is None or restart_trajectory:
                 elapsed = 0. if restart_trajectory else self.trajectory_time(self.t)
@@ -222,6 +234,7 @@ class Simulation:
         e1, e2 = n1*m.ke[0], n2*m.ke[1]
         j1, j2 = (n1*n1*m.J[0], n2*n2*m.J[1]) if motor_mode else (0., 0.)
         b1, b2 = (n1*n1*m.b[0], n2*n2*m.b[1]) if motor_mode else (0., 0.)
+        limit = s.robot.q2_limit
         pose = self.fixed_pose
         fixed = (pose, (0., 0.), (0., 0.)) if pose is not None else None
 
@@ -238,6 +251,10 @@ class Simulation:
             h1, h2 = model.gravity_pair(q1, q2)
             a1, a2 = solve_mass(m11+j1, m12, m22+j2,
                                 tau1-c1-h1-b1*v1, tau2-c2-h2-b2*v2)
+            # A stop can push but cannot pull. During sustained contact
+            # eliminate a2 from the first row of the coupled mass equation.
+            if abs(q2) >= limit and v2 == 0. and q2*a2 > 0.:
+                a1, a2 = a1+m12*a2/(m11+j1), 0.
             out = np.zeros(12)
             out[:6] = v1, v2, a1, a2, di1, di2
             if not (s.linear_enabled and self.linear_valid):
@@ -261,13 +278,38 @@ class Simulation:
             da1, da2 = solve_mass(m11, m12, m22,
                 tau1-mr1-(d11+b1)*dv1-d12*dv2-k11*dq1-k12*dq2,
                 tau2-mr2-d21*dv1-b2*dv2-k21*dq1-k22*dq2)
-            out[6:] = w1, w2, ar[0]+da1, ar[1]+da2, di1, di2
+            a1, a2 = ar[0]+da1, ar[1]+da2
+            if abs(x2) >= limit and w2 == 0. and x2*a2 > 0.:
+                a1, a2 = a1+m12*a2/m11, 0.
+            out[6:] = w1, w2, a1, a2, di1, di2
             return out
 
         return derivative
 
     def rhs(self, t, y):
         return self._held_dynamics()(t, np.asarray(y, dtype=float))
+
+    def _impact(self, y, offset, t, limit):
+        """Project one RK substep onto a perfectly inelastic elbow stop."""
+        q2, v2 = y[offset+1], y[offset+3]
+        bound = math.copysign(limit, q2)
+        angle = bound
+        if offset:
+            ref = self.fixed_pose or self.settings.trajectory.components(self.trajectory_time(t))[0]
+            angle = ref[1]
+        m11, m12, _ = self.model.mass_entries(angle)
+        if self.settings.mode != 'torque':
+            m = self.settings.motors
+            m11 += m.n[0]**2*m.J[0]
+        # Correct the overshoot in the mass metric and preserve momentum
+        # along the free joint. Never cancel velocity away from the stop.
+        y[offset] += (m12/m11)*(q2-bound)
+        y[offset+1] = bound
+        if bound*v2 > 0.:
+            y[offset+2] += (m12/m11)*v2
+            y[offset+3] = 0.
+            self.events.append({'t_s': t, 'kind': 'q2_stop', 'linear': bool(offset),
+                                'q2_rad': float(bound), 'v2_before_rad_s': float(v2)})
 
     def step(self, dt=None):
         """One controller sample; internal RK4 steps end at reference knots."""
@@ -298,6 +340,7 @@ class Simulation:
                 knots.extend(self.trajectory_origin+offset*tr.duration+tr._t)
         cuts = sorted({float(k) for k in knots if self.t+1e-10 < k < end-1e-10})+[end]
         rhs = self._held_dynamics()
+        limit = self.settings.robot.q2_limit
         for stop in cuts:
             # Avoid an occasional eleventh substep from cancellation in (t + dt) - t.
             count = nsteps if len(cuts) == 1 else max(1, math.ceil((stop-self.t)/hmax))
@@ -312,6 +355,11 @@ class Simulation:
                 candidate = y+h*(k1+2*k2+2*k3+k4)/6
                 if not np.all(np.isfinite(candidate[:6])) or np.max(np.abs(candidate[2:6])) > 1e5:
                     raise FloatingPointError("Система разошлась. Уменьшите усиления/шаг или нагрузку.")
+                if abs(candidate[1]) >= limit and (candidate[1] != y[1] or candidate[3] != 0.):
+                    self._impact(candidate, 0, t+h, limit)
+                if (self.linear_valid and self.settings.linear_enabled and abs(candidate[7]) >= limit
+                        and (candidate[7] != y[7] or candidate[9] != 0.)):
+                    self._impact(candidate, 6, t+h, limit)
                 if self.linear_valid and self.settings.linear_enabled and (
                         not np.all(np.isfinite(candidate[6:]))
                         or np.max(np.abs(candidate[6:8]-candidate[:2])) > np.pi/6
@@ -350,7 +398,8 @@ class Simulation:
         for name, pair in signals:
             for j, value in enumerate(pair, 1):
                 data[f'{name}_{j}'] = float(value)
-        data.update(horizontal=int(self.settings.robot.plane == "horizontal"),
+        data.update(q2_at_limit=int(abs(y[1]) >= self.settings.robot.q2_limit),
+                    horizontal=int(self.settings.robot.plane == "horizontal"),
                     g_in_plane_m_s2=self.settings.robot.in_plane_g, x_m=float(tip[0]), y_m=float(tip[1]),
                     energy_J=self.model.energy(y[:2], y[2:4], y[4:6],
                                               self.settings.motors if self.settings.mode != 'torque' else None),

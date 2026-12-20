@@ -5,6 +5,7 @@ import csv
 import json
 from pathlib import Path
 import numpy as np
+from scara.paths import ROOT, experiment_path
 from scara.simulation import Settings, Simulation, write_json
 from scara.plots import save_plots
 
@@ -24,15 +25,17 @@ def set_parameter(data, key, value):
 
 def main():
     p = argparse.ArgumentParser(description='Серия одинаковых опытов с разными значениями одного параметра')
-    p.add_argument('--config', type=Path, default=Path(__file__).parent/'examples/step_no_ff.json')
+    p.add_argument('--config', type=Path, default=ROOT/'settings/demo_step.json')
     p.add_argument('--parameter', default='pid.kp.0')
     p.add_argument('--values', nargs='+', type=float, default=[25., 65., 120.])
     p.add_argument('--seconds', type=float, default=5.)
-    p.add_argument('--output', type=Path, default=Path('results/sweep'))
+    p.add_argument('--output', type=Path, help='Папка серии (по умолчанию experiments/sweep_<дата и время>)')
     args = p.parse_args()
     if len(args.values) < 2 or not np.all(np.isfinite(args.values)):
         p.error('Укажите минимум два конечных значения параметра.')
     original = json.loads(args.config.read_text(encoding='utf-8'))
+    if args.output is None:
+        args.output = experiment_path(prefix='sweep')
     args.output.mkdir(parents=True, exist_ok=True)
     summary, runs = [], []
     for index, value in enumerate(args.values, 1):

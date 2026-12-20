@@ -1,0 +1,221 @@
+{
+  "initial_settings": {
+    "robot": {
+      "m1": 1.0,
+      "m2": 0.7,
+      "l1": 0.5,
+      "l2": 0.5,
+      "g": 9.81,
+      "plane": "horizontal",
+      "q2_limit_deg": 120.0
+    },
+    "motors": {
+      "R": [
+        2.0,
+        2.0
+      ],
+      "L": [
+        0.02,
+        0.02
+      ],
+      "kt": [
+        0.12,
+        0.12
+      ],
+      "ke": [
+        0.12,
+        0.12
+      ],
+      "n": [
+        20.0,
+        20.0
+      ],
+      "J": [
+        0.0002,
+        0.0002
+      ],
+      "b": [
+        0.0001,
+        0.0001
+      ],
+      "umax": [
+        24.0,
+        24.0
+      ]
+    },
+    "pid": {
+      "kp": [
+        65.0,
+        45.0
+      ],
+      "ki": [
+        20.0,
+        15.0
+      ],
+      "kd": [
+        16.0,
+        9.0
+      ],
+      "derivative_filter": 0.02,
+      "antiwindup": true,
+      "feedforward": true
+    },
+    "trajectory": {
+      "points": [
+        [
+          0,
+          15,
+          100
+        ],
+        [
+          2,
+          15,
+          100
+        ]
+      ],
+      "interpolation": "quintic",
+      "loop": false,
+      "coordinate_space": "joint",
+      "elbow": "positive"
+    },
+    "mode": "voltage",
+    "manual": [
+      0.0,
+      4.0
+    ],
+    "integration_dt": 0.001,
+    "control_dt": 0.01,
+    "initial_offset_deg": [
+      0.0,
+      0.0
+    ],
+    "independent_pid": true,
+    "linear_enabled": true,
+    "linear_reference": "trajectory",
+    "linear_q_deg": [
+      20.0,
+      60.0
+    ]
+  },
+  "trajectory_origin_s": 0.0,
+  "trajectory_time_s": 0.0,
+  "trajectory_paused": true,
+  "events": [
+    {
+      "t_s": 0.0,
+      "kind": "reset",
+      "settings": {
+        "robot": {
+          "m1": 1.0,
+          "m2": 0.7,
+          "l1": 0.5,
+          "l2": 0.5,
+          "g": 9.81,
+          "plane": "horizontal",
+          "q2_limit_deg": 120.0
+        },
+        "motors": {
+          "R": [
+            2.0,
+            2.0
+          ],
+          "L": [
+            0.02,
+            0.02
+          ],
+          "kt": [
+            0.12,
+            0.12
+          ],
+          "ke": [
+            0.12,
+            0.12
+          ],
+          "n": [
+            20.0,
+            20.0
+          ],
+          "J": [
+            0.0002,
+            0.0002
+          ],
+          "b": [
+            0.0001,
+            0.0001
+          ],
+          "umax": [
+            24.0,
+            24.0
+          ]
+        },
+        "pid": {
+          "kp": [
+            65.0,
+            45.0
+          ],
+          "ki": [
+            20.0,
+            15.0
+          ],
+          "kd": [
+            16.0,
+            9.0
+          ],
+          "derivative_filter": 0.02,
+          "antiwindup": true,
+          "feedforward": true
+        },
+        "trajectory": {
+          "points": [
+            [
+              0,
+              15,
+              100
+            ],
+            [
+              2,
+              15,
+              100
+            ]
+          ],
+          "interpolation": "quintic",
+          "loop": false,
+          "coordinate_space": "joint",
+          "elbow": "positive"
+        },
+        "mode": "voltage",
+        "manual": [
+          0.0,
+          4.0
+        ],
+        "integration_dt": 0.001,
+        "control_dt": 0.01,
+        "initial_offset_deg": [
+          0.0,
+          0.0
+        ],
+        "independent_pid": true,
+        "linear_enabled": true,
+        "linear_reference": "trajectory",
+        "linear_q_deg": [
+          20.0,
+          60.0
+        ]
+      }
+    },
+    {
+      "t_s": 0.26000000000000006,
+      "kind": "q2_stop",
+      "linear": false,
+      "q2_rad": 2.0943951023931953,
+      "v2_before_rad_s": 1.6386892813995166
+    },
+    {
+      "t_s": 0.26000000000000006,
+      "kind": "q2_stop",
+      "linear": true,
+      "q2_rad": 2.0943951023931953,
+      "v2_before_rad_s": 1.636908751337199
+    }
+  ]
+}

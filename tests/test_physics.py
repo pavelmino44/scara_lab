@@ -54,11 +54,14 @@ def test_energy_identity_and_positive_inertia():
 
 
 def test_unforced_mechanical_energy_conservation():
-    s = Settings(mode='torque', linear_enabled=False)
+    # Oscillate about the downward pose without hitting the inelastic stop.
+    s = Settings(mode='torque', linear_enabled=False,
+                 trajectory=Trajectory([[0, -75, 25], [2, -75, 25]]))
     sim = Simulation(s)
     sim.state[2:4] = [.5, -.8]
     e0 = sim.model.energy(sim.state[:2], sim.state[2:4])
     sim.run(2.)
+    assert not any(e['kind'] == 'q2_stop' for e in sim.events)
     energies = np.array([r['energy_J'] for r in list(sim.history)[1:]])
     assert np.max(np.abs(energies-e0)) < 2e-6
 

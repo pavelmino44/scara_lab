@@ -1,6 +1,5 @@
 """Desktop laboratory: Qt controls, live plots, editable cyclogram."""
 from dataclasses import asdict
-from datetime import datetime
 import json
 from itertools import islice, takewhile
 from operator import itemgetter
@@ -9,6 +8,7 @@ import time
 import numpy as np
 from PySide6 import QtCore, QtGui, QtWidgets as W
 import pyqtgraph as pg
+from .paths import folder, experiment_path
 from .simulation import Settings, Simulation, write_json
 from .trajectory import Trajectory, load_trajectory
 from .tuning_dialog import TuningDialog
@@ -311,6 +311,8 @@ class Window(W.QMainWindow):
         self.equal = W.QCheckBox('Равные длины по PDF (l₂ = l₁)')
         self.equal.toggled.connect(self.live_apply)
         form.addRow(self.equal)
+        self.spin(form, 'Предел |q₂|, °', 'robot.q2_limit_deg', 1, 179, 1, 2,
+                  'Симметричные упоры второго сустава. При q₂ = 0 звенья вытянуты.')
         self.reach_label = W.QLabel()
         form.addRow(self.reach_label)
         form.addRow(self.button('Подогнать масштаб', self.fit_arm))
@@ -422,8 +424,8 @@ class Window(W.QMainWindow):
         for j, angle in enumerate(angles):
             box = self.params[f'linear_q_deg.{j}']
             with QtCore.QSignalBlocker(box):
-                # A continuous path can accumulate rotations beyond ±360°.
-                extent = max(360., abs(float(angle)))
+                # Only the base may accumulate whole turns.
+                extent = max(360., abs(float(angle))) if j == 0 else s.robot.q2_limit_deg
                 box.setRange(-extent, extent)
                 box.setValue(float(angle))
             box.setEnabled(not manual and s.linear_reference == 'fixed')
@@ -743,7 +745,7 @@ class Window(W.QMainWindow):
         robot = self.sim.settings.robot
         path = QtGui.QPainterPath()
         path.setFillRule(QtCore.Qt.FillRule.OddEvenFill)
-        for radius in (robot.l1 + robot.l2, abs(robot.l1 - robot.l2)):
+        for radius in (robot.l1 + robot.l2, robot.inner_radius):
             if radius:
                 path.addEllipse(QtCore.QPointF(), radius, radius)
         self.zone.setPath(path)
@@ -805,6 +807,9 @@ class Window(W.QMainWindow):
         data['linear_enabled'] = self.linear_check.isChecked()
         if self.sim.settings.mode == 'pid':
             data['linear_reference'] = self.lin_ref.currentData()
+            if data['linear_reference'] == 'fixed' and self.sim.settings.linear_reference != 'fixed':
+                if abs(data['linear_q_deg'][1]) > data['robot']['q2_limit_deg']:
+                    data['linear_q_deg'][1] = float(np.rad2deg(self.sim.state[1]))
         data['pid']['feedforward'] = self.ff.isChecked()
         data['pid']['antiwindup'] = self.aw.isChecked()
         return Settings.from_dict(data)
@@ -820,8 +825,9 @@ class Window(W.QMainWindow):
             self.linked_lengths = self.equal.isChecked()
             self.sync_lengths()
             robot = settings.robot
-            if (previous.l1, previous.l2) != (robot.l1, robot.l2):
-                if self._editor_space == 'cartesian':
+            limit_changed = previous.q2_limit_deg != robot.q2_limit_deg
+            if limit_changed or (previous.l1, previous.l2) != (robot.l1, robot.l2):
+                if limit_changed or self._editor_space == 'cartesian':
                     try:
                         self.show_joint_points(self.editor_trajectory())
                     except ValueError as exc:
@@ -834,11 +840,15 @@ class Window(W.QMainWindow):
             self.statusBar().showMessage(f'Параметры применены при t = {self.sim.t:.2f} с.')
             self.render()
         except (ValueError, FloatingPointError) as exc:
-            # A Cartesian target can become unreachable after a length edit.
-            # Keep the displayed geometry consistent with the accepted model,
-            # without overwriting an uncommitted cyclogram draft.
+            # Restore rejected geometry/pose edits without touching the draft.
             self.sync_plane()
             self.sync_lengths()
+            self.sync_linear_controls()
+            for key, value in [('robot.q2_limit_deg', previous.q2_limit_deg),
+                               ('initial_offset_deg.1', self.sim.settings.initial_offset_deg[1])]:
+                box = self.params[key]
+                with QtCore.QSignalBlocker(box):
+                    box.setValue(value)
             self.statusBar().showMessage(str(exc))
 
     def sync_lengths(self):
@@ -852,7 +862,7 @@ class Window(W.QMainWindow):
                 slider.setValue(round(1000*box.value()))
             for widget in (box, slider):
                 widget.setEnabled(key == 'l1' or not self.linked_lengths)
-        lo, hi = abs(robot.l1-robot.l2), robot.l1+robot.l2
+        lo, hi = robot.inner_radius, robot.l1+robot.l2
         self.reach_label.setText(f'Радиус захвата  {lo:.3f} – {hi:.3f} м')
 
     def fit_arm(self):
@@ -888,10 +898,18 @@ class Window(W.QMainWindow):
         self.show_joint_points(tr)
         self.cycle_tables.setCurrentIndex(0)
 
+    def dialog_path(self, name, filename=''):
+        try:
+            return str(folder(name)/filename)
+        except OSError as exc:
+            self.statusBar().showMessage(f'Папка {name} недоступна. Выберите другую папку. {exc}')
+            return str(Path.home()/filename)
+
     def save_cycle(self):
         try:
             tr = self.editor_trajectory()
-            path, _ = W.QFileDialog.getSaveFileName(self, 'Сохранить циклограмму', 'cyclogram.json', 'JSON (*.json)')
+            path, _ = W.QFileDialog.getSaveFileName(self, 'Сохранить циклограмму',
+                                                        self.dialog_path('cyclograms', 'cyclogram.json'), 'JSON (*.json)')
             if path:
                 write_json(path, asdict(tr))
                 self.statusBar().showMessage(f'Сохранена циклограмма из редактора · {path}')
@@ -899,7 +917,7 @@ class Window(W.QMainWindow):
             W.QMessageBox.warning(self, 'Ошибка сохранения циклограммы', str(exc))
 
     def load_cycle(self):
-        path, _ = W.QFileDialog.getOpenFileName(self, 'Загрузить циклограмму', '', 'JSON (*.json)')
+        path, _ = W.QFileDialog.getOpenFileName(self, 'Загрузить циклограмму', self.dialog_path('cyclograms'), 'JSON (*.json)')
         if not path:
             return
         try:
@@ -1128,6 +1146,11 @@ class Window(W.QMainWindow):
         if space == 'cartesian':
             points = [[row[0], *self.sim.model.forward(np.deg2rad(row[1:]))[-1]] for row in tr.points]
             tr = Trajectory(points, tr.interpolation, tr.loop, 'cartesian', elbow)
+        try:
+            tr.rebuild(self.sim.settings.robot)
+        except ValueError as exc:
+            self.cycle_message.setText(str(exc))
+            return
         self.fill_cycle(tr)
         self.invalidate_cycle_preview()
         self.statusBar().showMessage('Шаблон вставлен. Нажмите «Применить · ПИД».')
@@ -1308,6 +1331,8 @@ class Window(W.QMainWindow):
         self.cycle_marker.setValue(phase)
         mode = {'pid': 'ПИД → ДПТ', 'voltage': 'Ручное напряжение', 'torque': 'Прямой момент'}[sim.settings.mode]
         note = mode
+        if abs(q[1]) >= sim.settings.robot.q2_limit:
+            note += f'  ·  Упор q₂ = {np.rad2deg(q[1]):+.2f}°'
         if sim.settings.mode != 'pid':
             note += f'  ·  Циклограмма на паузе ({phase:.2f} с)'
             if sim.settings.linear_enabled:
@@ -1393,7 +1418,8 @@ class Window(W.QMainWindow):
         self.statusBar().showMessage('Снимок сохранён. Измените параметры, сбросьте время и сравните новый прогон.')
 
     def save_settings(self):
-        path, _ = W.QFileDialog.getSaveFileName(self, 'Сохранить параметры', 'scara_settings.json', 'JSON (*.json)')
+        path, _ = W.QFileDialog.getSaveFileName(self, 'Сохранить параметры',
+                                                   self.dialog_path('settings', 'scara_settings.json'), 'JSON (*.json)')
         if path:
             try:
                 write_json(path, self.sim.settings.to_dict())
@@ -1402,7 +1428,7 @@ class Window(W.QMainWindow):
                 W.QMessageBox.warning(self, 'Ошибка сохранения', str(exc))
 
     def load_settings(self):
-        path, _ = W.QFileDialog.getOpenFileName(self, 'Открыть параметры', '', 'JSON (*.json)')
+        path, _ = W.QFileDialog.getOpenFileName(self, 'Открыть параметры', self.dialog_path('settings'), 'JSON (*.json)')
         if not path:
             return
         try:
@@ -1423,12 +1449,12 @@ class Window(W.QMainWindow):
             W.QMessageBox.warning(self, 'Ошибка загрузки', str(exc))
 
     def export(self):
-        parent = W.QFileDialog.getExistingDirectory(self, 'Папка для результатов опыта')
+        parent = W.QFileDialog.getExistingDirectory(self, 'Папка для результатов опыта', self.dialog_path('experiments'))
         if not parent:
             return
         if self.running:
             self.toggle()
-        dest = Path(parent)/datetime.now().strftime('scara_%Y%m%d_%H%M%S_%f')
+        dest = experiment_path(parent)
         try:
             self.sim.export(dest)
             from .plots import save_plots
@@ -1480,6 +1506,9 @@ class Window(W.QMainWindow):
         Задайте частоту, затухание и дополнительный полюс. Проверка относится к текущей позе в покое.
         После применения проверьте ошибки и насыщение на всём движении.</p>
         <h3>Файлы и сравнение</h3>
+        <p>Рядом с main.py находятся <b>settings</b> (настройки), <b>cyclograms</b> (траектории)
+        и <b>experiments</b> (результаты). Папку можно сменить в диалоге.
+        Попробуйте «Открыть» → demo_stop.json → «Пуск». Следите за q₂ и током второго двигателя.</p>
         <p><b>Сохранить настройки</b> записывает в JSON параметры, режим и применённую циклограмму.
         Положение, время, история и правки черновика туда не входят.</p>
         <p><b>Открыть</b> загружает настройки и начинает новый опыт при t = 0 на паузе.
@@ -1491,7 +1520,9 @@ class Window(W.QMainWindow):
         записываются CSV сигналов и точек, PNG графиков и окна, JSON настроек, циклограммы,
         журнала событий, метрик и матриц. Если есть снимок, сохраняются его данные и параметры.</p>
         <p><b>Углы:</b> q₁ от оси +x против часовой стрелки; q₂ — относительно первого звена.
-        Ось y вверх, гравитация вниз. Механические упоры и столкновения не моделируются.</p>
+        Ось y вверх. В разделе «Робот» задайте предел |q₂| (по умолчанию 165°).
+        Упоры ограничивают обе модели. Внутренний круг рабочей зоны недостижим.
+        Чтобы отойти от упора, направьте воздействие обратно.</p>
         <p><b>Линеаризация:</b> по движению — нестационарная модель из PDF; фиксированная
         точка — линеаризация при q̇*=q̈*=0. При больших отклонениях её результат может сильно отличаться.</p>
         <p>Настройки ДПТ и механизма учебные. Изменение массы или длины во время движения —
