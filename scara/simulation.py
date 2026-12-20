@@ -22,6 +22,7 @@ class Settings:
     integration_dt: float = 0.001
     control_dt: float = 0.01
     initial_offset_deg: list = field(default_factory=lambda: [0., 0.])
+    independent_pid: bool = True
     linear_enabled: bool = True
     linear_reference: str = "trajectory"  # trajectory | fixed
     linear_q_deg: list = field(default_factory=lambda: [20., 60.])
@@ -71,7 +72,8 @@ class Simulation:
         self.model = Dynamics(self.settings.robot)
         self.t = 0.
         self.trajectory_origin = 0.
-        self.pid = PID()
+        self.reset_controllers()
+        self.linear_command = np.zeros(2)
         q, _, _ = self.reference(0)
         q = q + np.deg2rad(self.settings.initial_offset_deg)
         self.state = np.r_[q, np.zeros(4), q, np.zeros(4)]
@@ -84,20 +86,33 @@ class Simulation:
         self.events.append({'t_s': 0., 'kind': 'reset', 'settings': self.initial_settings})
         self.record()
 
+    def reset_controllers(self):
+        self.pid = PID()
+        self.linear_pid = PID()
+
+    def sync_linear(self):
+        self.state[6:] = self.state[:6]
+        self.linear_pid = copy.deepcopy(self.pid)
+        self.linear_command = self.command.copy()
+        self.linear_valid = True
+        self.events.append({'t_s': self.t, 'kind': 'linear_state_sync'})
+
     def apply_settings(self, settings, restart_trajectory=False):
         settings = copy.deepcopy(settings)
         settings.validate()
         old = self.settings
-        if old.mode != settings.mode or old.pid != settings.pid:
-            self.pid = PID()
-        if old.mode != settings.mode or (not old.linear_enabled and settings.linear_enabled):
-            self.state[6:] = self.state[:6]
-            self.linear_valid = True
+        if old.mode != settings.mode:
+            if 'torque' in (old.mode, settings.mode):
+                self.state[4:6] = 0.
+            self.reset_controllers()
+        if (old.mode != settings.mode or (not old.linear_enabled and settings.linear_enabled)
+                or old.independent_pid != settings.independent_pid):
+            self.sync_linear()
         self.settings = settings
         self.model = Dynamics(settings.robot)
         if restart_trajectory:
             self.trajectory_origin = self.t
-            self.pid = PID()
+            self.reset_controllers()
         self.events.append({'t_s': self.t, 'kind': 'parameter_change',
                             'restart_trajectory': restart_trajectory,
                             'settings': settings.to_dict(), 'state': self.state.tolist()})
@@ -133,6 +148,12 @@ class Simulation:
             self.command, self.raw_command = self.pid.update(
                 q-self.state[:2], v-self.state[2:4], ff, s.pid, m['umax'], dt)
 
+        if s.mode == 'pid' and s.independent_pid and s.linear_enabled and self.linear_valid:
+            self.linear_command, _ = self.linear_pid.update(
+                q-self.state[6:8], v-self.state[8:10], ff, s.pid, m['umax'], dt)
+        else:
+            self.linear_command = self.command.copy()
+
     def rhs(self, t, y):
         s, model = self.settings, self.model
         q, v, i = y[:2], y[2:4], y[4:6]
@@ -157,7 +178,8 @@ class Simulation:
                 D = D+np.diag(damping)
                 mr = mr+inertia*ar+damping*vr
                 tau = gain*il
-                dil = (self.command-m['R']*il-m['ke']*m['n']*vl)/m['L']
+                u = self.linear_command if s.mode == 'pid' and s.independent_pid else self.command
+                dil = (u-m['R']*il-m['ke']*m['n']*vl)/m['L']
             else:
                 tau = self.command
                 dil = np.zeros(2)
@@ -206,7 +228,12 @@ class Simulation:
                 candidate = y+h*(k1+2*k2+2*k3+k4)/6
                 if not np.all(np.isfinite(candidate[:6])) or np.max(np.abs(candidate[2:6])) > 1e5:
                     raise FloatingPointError("Система разошлась. Уменьшите усиления/шаг или нагрузку.")
-                if not np.all(np.isfinite(candidate[6:])) or np.max(np.abs(candidate[6:])) > 1e4:
+                if self.linear_valid and self.settings.linear_enabled and (
+                        not np.all(np.isfinite(candidate[6:]))
+                        or np.max(np.abs(candidate[6:8]-candidate[:2])) > np.pi/6
+                        or np.max(np.abs(candidate[8:10])) > 1e4
+                        or np.max(np.abs(candidate[10:12])) > 1e4):
+                    self.events.append({'t_s': t+h, 'kind': 'linear_stop'})
                     self.linear_valid = False
                     candidate[6:] = y[6:]
                 self.state = candidate
@@ -221,15 +248,26 @@ class Simulation:
         tau = gain*y[4:6] if self.settings.mode != 'torque' else self.command
         tip = self.model.forward(y[:2])[-1]
         lin = y[6:8] if self.linear_valid and self.settings.linear_enabled else [np.nan, np.nan]
-        data = {'t_s': self.t}
+        active = self.linear_valid and self.settings.linear_enabled
+        linear_tip = self.model.forward(y[6:8])[-1] if active else [np.nan, np.nan]
+        linear_tau = gain*y[10:12] if self.settings.mode != 'torque' else self.command
+        missing = [np.nan, np.nan]
+        data = {'t_s': self.t, 'x_linear_m': float(linear_tip[0]), 'y_linear_m': float(linear_tip[1])}
         signals = [('q_ref_rad', q), ('v_ref_rad_s', v), ('a_ref_rad_s2', a),
                    ('q_rad', y[:2]), ('v_rad_s', y[2:4]), ('i_A', y[4:6] if self.settings.mode != 'torque' else [0, 0]),
                    ('u_V', self.command if self.settings.mode != 'torque' else [0, 0]),
-                   ('tau_Nm', tau), ('error_rad', q-y[:2]), ('q_linear_rad', lin)]
+                   ('u_linear_V', self.linear_command if self.settings.mode != 'torque'
+                    and self.settings.linear_enabled and self.linear_valid else [np.nan, np.nan]),
+                   ('tau_Nm', tau), ('error_rad', q-y[:2]), ('q_linear_rad', lin),
+                   ('v_linear_rad_s', y[8:10] if active else missing),
+                   ('i_linear_A', y[10:12] if active and self.settings.mode != 'torque' else missing),
+                   ('tau_linear_Nm', linear_tau if active else missing),
+                   ('error_linear_rad', q-lin)]
         for name, pair in signals:
             for j, value in enumerate(pair, 1):
                 data[f'{name}_{j}'] = float(value)
-        data.update(x_m=float(tip[0]), y_m=float(tip[1]),
+        data.update(horizontal=int(self.settings.robot.plane == "horizontal"),
+                    g_in_plane_m_s2=self.settings.robot.in_plane_g, x_m=float(tip[0]), y_m=float(tip[1]),
                     energy_J=self.model.energy(y[:2], y[2:4], y[4:6],
                                               self.settings.motors if self.settings.mode != 'torque' else None),
                     saturated=int(np.any(np.abs(self.raw_command-self.command) > 1e-9)))

@@ -14,8 +14,16 @@ class Robot:
     l1: float = 0.5
     l2: float = 0.5
     g: float = 9.81
+    plane: str = 'vertical'
+
+    @property
+    def in_plane_g(self):
+        """Magnitude of gravity projected onto the two-link working plane."""
+        return self.g if self.plane == 'vertical' else 0.0
 
     def validate(self):
+        if self.plane not in ('vertical', 'horizontal'):
+            raise ValueError('Неизвестная плоскость движения.')
         vals = np.array([self.m1, self.m2, self.l1, self.l2, self.g])
         if not np.all(np.isfinite(vals)) or np.any(vals[:4] <= 0) or self.g < 0:
             raise ValueError("Массы и длины должны быть положительными; g ≥ 0.")
@@ -71,8 +79,8 @@ class Dynamics:
 
     def gravity(self, q):
         p = self.p
-        c1 = (p.m1/2 + p.m2)*p.g*p.l1
-        c2 = p.m2*p.g*p.l2/2
+        c1 = (p.m1/2 + p.m2)*p.in_plane_g*p.l1
+        c2 = p.m2*p.in_plane_g*p.l2/2
         return np.array([c1*np.cos(q[0]) + c2*np.cos(q[0]+q[1]),
                          c2*np.cos(q[0]+q[1])])
 
@@ -86,8 +94,8 @@ class Dynamics:
         s, c = np.sin(q[1]), np.cos(q[1])
         A2 = s*np.array([[b1*v[1], b1*v[0]-2*b2*v[1]], [2*b2*v[0], 0.]])
         p = self.p
-        c1 = (p.m1/2+p.m2)*p.g*p.l1
-        c2 = p.m2*p.g*p.l2/2
+        c1 = (p.m1/2+p.m2)*p.in_plane_g*p.l1
+        c2 = p.m2*p.in_plane_g*p.l2/2
         h = -c2*np.sin(q[0]+q[1])
         A3 = np.array([[-c1*np.sin(q[0])+h, h], [h, h]])
         A3[:, 1] += [-s*(k*a[0]+k2*a[1]) + c*(b1*v[0]*v[1]-b2*v[1]**2),
@@ -157,7 +165,7 @@ class Dynamics:
     def energy(self, q, v, currents=None, motors=None):
         p = self.p
         kinetic = float(v @ self.mass(q) @ v / 2)
-        potential = (p.m1/2+p.m2)*p.g*p.l1*np.sin(q[0]) + p.m2*p.g*p.l2/2*np.sin(q.sum())
+        potential = (p.m1/2+p.m2)*p.in_plane_g*p.l1*np.sin(q[0]) + p.m2*p.in_plane_g*p.l2/2*np.sin(q.sum())
         if motors is not None:
             m = motors.arrays()
             kinetic += np.sum(m['J']*(m['n']*v)**2)/2

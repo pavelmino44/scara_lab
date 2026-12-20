@@ -14,6 +14,7 @@ def test_live_controls_modes_cycle_and_snapshot():
 
     w.params['robot.m2'].setValue(1.2)
     assert w.sim.settings.robot.m2 == 1.2
+    w.equal.setChecked(True)
     w.params['robot.l1'].setValue(.6)
     assert w.sim.settings.robot.l2 == .6
     w.equal.setChecked(False)
@@ -92,6 +93,8 @@ def test_cartesian_editor_preview_apply_branch_and_reachability(monkeypatch):
     w.params['robot.l1'].setValue(.1)
     assert w.sim.settings.robot.l1 == .5
     assert w.params['robot.l1'].value() == .5
+    assert w.length_sliders['l1'].value() == 500
+    assert w.params['robot.l2'].isEnabled()
     assert 'недостижима' in w.statusBar().currentMessage()
     previous = w.sim.settings.to_dict()
     w.table.item(1, 1).setText('50')
@@ -103,5 +106,87 @@ def test_cartesian_editor_preview_apply_branch_and_reachability(monkeypatch):
     assert w.table.horizontalHeaderItem(1).text() == 'q₁*, °'
     w.apply_cycle()
     assert w.sim.settings.trajectory.coordinate_space == 'joint'
+    w.close()
+    app.processEvents()
+
+
+def test_feedback_switch():
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    assert w.independent_pid.isChecked()
+    w.independent_pid.setChecked(False)
+    assert not w.sim.settings.independent_pid
+    w.mode.setCurrentIndex(2)
+    assert not w.independent_pid.isEnabled()
+    w.mode.setCurrentIndex(0)
+    w.independent_pid.setChecked(True)
+    w.single_step()
+    w.sync_linear()
+    w.clear_pid()
+    assert w.sim.settings.independent_pid
+    w.close()
+    app.processEvents()
+
+
+def test_live_link_geometry_and_reach():
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    w.timer.stop()
+    w.sim.run(.25)
+    t, state = w.sim.t, w.sim.state.copy()
+    assert w.length_sliders['l2'].isEnabled()
+    w.length_sliders['l2'].setValue(350)
+    assert w.sim.settings.robot.l1 == .5
+    w.params['robot.l1'].setValue(.65)
+    assert w.length_sliders['l1'].value() == 650
+    assert w.sim.t == t
+    np.testing.assert_array_equal(w.sim.state, state)
+    assert '0.300' in w.reach_label.text()
+    for arm in (w.arm, w.linear_arm, w.target_arm):
+        xy = np.column_stack(arm.getData())
+        np.testing.assert_allclose(np.linalg.norm(np.diff(xy, axis=0), axis=1), [.65, .35])
+    w.sim.run(.25)
+    assert w.sim.linear_valid
+    w.equal.setChecked(True)
+    assert not w.length_sliders['l2'].isEnabled()
+    w.length_sliders['l1'].setValue(420)
+    assert w.sim.settings.robot.l1 == w.sim.settings.robot.l2 == .42
+    w.close()
+    app.processEvents()
+
+
+def test_independent_visibility_and_recording():
+    app = QApplication.instance() or QApplication([])
+    w = Window()
+    w.timer.stop()
+    w.sim.run(.05)
+    w.take_snapshot()
+    w.render()
+    t = w.sim.t
+    for i, (key, arm, path, field) in enumerate([
+            ('robot', w.arm, w.path_curve, 'q_rad'),
+            ('linear', w.linear_arm, w.linear_path, 'q_linear_rad'),
+            ('ref', w.target_arm, w.target_path, 'q_ref_rad')]):
+        w.arm_checks[key].setChecked(False)
+        assert not arm.isVisible() and not path.isVisible()
+        assert w.curves[field, 1][0].isVisible()
+        w.arm_checks[key].setChecked(True)
+        w.plot_checks[key].setChecked(False)
+        assert arm.isVisible() and not w.curves[field, 2][0].isVisible()
+        assert all(not c.isVisible() for c,k,*_ in w.snapshot_curves if k == field)
+        w.plot_checks[key].setChecked(True)
+    assert w.sim.t == t
+    w.plot_checks['robot'].setChecked(False)
+    assert not w.curves['linear_difference', 1][0].isVisible()
+    w.arm_checks['linear'].setChecked(False)
+    w.sim.step()
+    w.render()
+    for field in ('i_linear_A','v_linear_rad_s','tau_linear_Nm','error_linear_rad'):
+        assert np.isfinite(w.sim.history[-1][field+'_1'])
+        assert w.curves[field,1][0].isVisible()
+    w.linear_check.setChecked(False)
+    assert not w.plot_checks['linear'].isEnabled()
+    w.linear_check.setChecked(True)
+    assert w.plot_checks['linear'].isEnabled() and not w.linear_arm.isVisible()
     w.close()
     app.processEvents()

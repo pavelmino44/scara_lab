@@ -15,6 +15,9 @@ BLUE = '#57b7ff'
 ORANGE = '#ffbd69'
 GREEN = '#62dfb0'
 MUTED = '#9bacc3'
+SOURCES = {'ref': ('Задание', GREEN), 'robot': ('Нелинейная', BLUE), 'linear': ('Линейная', ORANGE)}
+SOLID = QtCore.Qt.PenStyle.SolidLine
+DASH = QtCore.Qt.PenStyle.DashLine
 
 STYLE = '''
 QMainWindow, QWidget { background: #101725; color: #e3ebf7; font-size: 13px; }
@@ -68,10 +71,10 @@ class Window(W.QMainWindow):
         layout.setSpacing(10)
         title = W.QLabel('SCARA LAB  /  Двухзвенный манипулятор')
         title.setStyleSheet('font-size: 22px; font-weight: bold; color: #e8f4ff;')
-        subtitle = W.QLabel('Вертикальная плоскость  ·  Нелинейная динамика  ·  ДПТ  ·  ПИД  ·  Линеаризация')
-        subtitle.setObjectName('subtitle')
+        self.subtitle = W.QLabel()
+        self.subtitle.setObjectName('subtitle')
         layout.addWidget(title)
-        layout.addWidget(subtitle)
+        layout.addWidget(self.subtitle)
         bar = W.QHBoxLayout()
         self.start = self.button('▶  Пуск', self.toggle)
         self.start.setObjectName('primary')
@@ -105,22 +108,26 @@ class Window(W.QMainWindow):
         rl.setContentsMargins(0, 0, 0, 0)
         self.readout = W.QLabel()
         self.readout.setObjectName('metric')
+        self.arm_checks = self.source_checks(rl, 'Анимация')
         rl.addWidget(self.readout)
         self.view = pg.PlotWidget()
         self.view.setAspectLocked(True)
         self.view.setLabel('bottom', 'x', units='m')
         self.view.setLabel('left', 'y', units='m')
         self.view.showGrid(x=True, y=True, alpha=.18)
-        self.view.addLegend(offset=(10, 10), labelTextSize='10pt')
+        self.linear_path = self.view.plot(pen=pg.mkPen(ORANGE, width=1))
         self.path_curve = self.view.plot(pen=pg.mkPen(BLUE, width=1))
         self.target_path = self.view.plot(pen=pg.mkPen(GREEN, width=1, style=QtCore.Qt.PenStyle.DotLine))
         self.linear_arm = self.view.plot(pen=pg.mkPen(ORANGE, width=3, style=QtCore.Qt.PenStyle.DashLine),
-                                         name='Линейная', symbol='o', symbolSize=8)
-        self.target_arm = self.view.plot(pen=pg.mkPen(GREEN, width=3, style=QtCore.Qt.PenStyle.DashLine),
-                                         name='Задание', symbol='o', symbolSize=8)
+                                         name='Линейная', symbol='o', symbolSize=11, symbolPen=ORANGE, symbolBrush=ORANGE)
+        self.target_arm = self.view.plot(pen=pg.mkPen(GREEN, width=3, style=QtCore.Qt.PenStyle.DotLine),
+                                         name='Задание', symbol='o', symbolSize=6, symbolPen=GREEN, symbolBrush=GREEN)
         self.arm = self.view.plot(pen=pg.mkPen(BLUE, width=9), name='Робот', symbol='o',
                                   symbolSize=14, symbolBrush='#e9f4ff', symbolPen=BLUE)
+        self.linear_arm.setZValue(1)
+        self.target_arm.setZValue(2)
         self.base = self.view.plot([0], [0], pen=None, symbol='s', symbolSize=19, symbolBrush=MUTED)
+        self.base.setZValue(3)
         self.view.addItem(pg.InfiniteLine(pos=0, angle=0, pen=pg.mkPen('#4b607b', width=1)))
         rl.addWidget(self.view, 1)
         self.live_note = W.QLabel('')
@@ -142,7 +149,16 @@ class Window(W.QMainWindow):
         body.addWidget(center)
         self.plots = W.QTabWidget()
         self.plots.setMinimumWidth(330)
-        body.addWidget(self.plots)
+        right = W.QWidget()
+        column = W.QVBoxLayout(right)
+        column.setContentsMargins(0, 0, 0, 0)
+        self.plot_checks = self.source_checks(column, 'Графики')
+        key = W.QLabel('Сустав 1 — сплошная    ·    Сустав 2 — штриховая')
+        key.setObjectName('subtitle')
+        key.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        column.addWidget(key)
+        column.addWidget(self.plots, 1)
+        body.addWidget(right)
         self.build_plots()
         body.setSizes([330, 650, 540])
         layout.addWidget(body, 1)
@@ -197,27 +213,47 @@ class Window(W.QMainWindow):
 
     def build_robot_controls(self):
         col = self.scroll_tab('Робот')
-        note = W.QLabel('Изменения действуют во время движения.\nРасчёт в СИ; углы в интерфейсе — градусы.')
-        note.setWordWrap(True)
-        col.addWidget(note)
-        form = self.group(col, 'Геометрия и масса')
-        self.spin(form, 'Масса m₁, кг', 'robot.m1', .1, 30, .1)
-        self.spin(form, 'Масса m₂, кг', 'robot.m2', .1, 30, .1)
-        self.equal = W.QCheckBox('l₁ = l₂ · строго по PDF')
-        self.equal.setChecked(True)
+        self.plane = W.QComboBox()
+        self.plane.setAccessibleName('Плоскость движения')
+        self.plane.addItem('Вертикальная · вид сбоку', 'vertical')
+        self.plane.addItem('Горизонтальная · вид сверху', 'horizontal')
+        self.plane.setToolTip('Смена плоскости сохраняет позу и скорость. Для нового опыта нажмите «Сброс».')
+        self.plane.currentIndexChanged.connect(self.live_apply)
+        col.addWidget(self.plane)
+        form = self.group(col, 'Длины звеньев')
+        self.length_sliders = {}
+        self.linked_lengths = False
+        for key, label in [('l1', 'Первое, м'), ('l2', 'Второе, м')]:
+            box = self.spin(form, label, 'robot.'+key, .1, 2, .01)
+            slider = W.QSlider(QtCore.Qt.Orientation.Horizontal)
+            slider.setRange(100, 2000)
+            slider.setPageStep(50)
+            slider.setAccessibleName(label)
+            slider.valueChanged.connect(lambda mm, target=box: target.setValue(mm/1000))
+            self.length_sliders[key] = slider
+            form.addRow(slider)
+        self.equal = W.QCheckBox('Равные длины по PDF (l₂ = l₁)')
         self.equal.toggled.connect(self.live_apply)
         form.addRow(self.equal)
-        self.spin(form, 'Длина l₁, м', 'robot.l1', .1, 2, .01)
-        self.spin(form, 'Длина l₂, м', 'robot.l2', .1, 2, .01)
+        self.reach_label = W.QLabel()
+        form.addRow(self.reach_label)
+        form.addRow(self.button('Подогнать масштаб', self.fit_arm))
+        form = self.group(col, 'Масса и гравитация')
+        self.spin(form, 'Масса m₁, кг', 'robot.m1', .1, 30, .1)
+        self.spin(form, 'Масса m₂, кг', 'robot.m2', .1, 30, .1)
         self.spin(form, 'Ускорение g, м/с²', 'robot.g', 0, 20, .1)
         form = self.group(col, 'Начальное отклонение')
         form.addRow(W.QLabel('Действует после сброса.'))
         for j in (0, 1):
             self.spin(form, f'Δq{j+1}, °', f'initial_offset_deg.{j}', -180, 180, 1, 1)
         form = self.group(col, 'Линеаризация')
-        self.linear_check = W.QCheckBox('Сравнивать с линейной моделью')
+        self.linear_check = W.QCheckBox('Рассчитывать линейную модель')
         self.linear_check.toggled.connect(self.live_apply)
         form.addRow(self.linear_check)
+        self.independent_pid = W.QCheckBox('Отдельный ПИД для каждой модели')
+        self.independent_pid.setToolTip('Снимите флажок для общего напряжения. Переключение совмещает состояния.')
+        self.independent_pid.toggled.connect(self.live_apply)
+        form.addRow(self.independent_pid)
         self.lin_ref = W.QComboBox()
         self.lin_ref.setSizeAdjustPolicy(W.QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.lin_ref.setMinimumContentsLength(10)
@@ -342,8 +378,8 @@ class Window(W.QMainWindow):
         self.cycle_plot.setLabel('bottom', 'Время цикла', units='s')
         self.cycle_plot.setLabel('left', 'q*', units='°')
         self.cycle_plot.addLegend(offset=(5, 5))
-        self.cycle_curves = [self.cycle_plot.plot(pen=pg.mkPen(c, width=2), name=f'q{j+1}*')
-                             for j, c in enumerate((BLUE, ORANGE))]
+        self.cycle_curves = [self.cycle_plot.plot(pen=pg.mkPen(GREEN, width=2, style=style), name=f'q{j+1}*')
+                             for j, style in enumerate((SOLID, DASH))]
         self.cycle_marker = pg.InfiniteLine(angle=90, pen=pg.mkPen(GREEN, width=1))
         self.cycle_plot.addItem(self.cycle_marker)
         self.cycle_plot.setMinimumHeight(85)
@@ -377,45 +413,110 @@ class Window(W.QMainWindow):
         self.interpolation.currentIndexChanged.connect(self.invalidate_cycle_preview)
         self.loop.toggled.connect(self.invalidate_cycle_preview)
 
+    def source_checks(self, layout, panel):
+        row = W.QHBoxLayout()
+        row.setSpacing(10)
+        checks = {}
+        for source, (label, color) in SOURCES.items():
+            box = W.QCheckBox(label)
+            box.setAccessibleName(f'{panel} · {label}')
+            box.setToolTip(f'{panel} · {label}. Скрытие не влияет на расчёт.')
+            box.setStyleSheet(f'QCheckBox {{ color: {color}; spacing: 4px; }} '
+                              'QCheckBox:disabled { color: #78889c; }')
+            box.setChecked(True)
+            box.toggled.connect(self.visibility_changed)
+            checks[source] = box
+            row.addWidget(box)
+        row.addStretch()
+        layout.addLayout(row)
+        return checks
+
+    def visibility_changed(self):
+        if not self.loading:
+            self.render()
+
+    def selected(self, checks):
+        return {key for key, box in checks.items() if box.isChecked()
+                and (key != 'linear' or self.sim.settings.linear_enabled)}
+
+    def update_visibility(self, *_):
+        for checks in (self.arm_checks, self.plot_checks):
+            checks['linear'].setEnabled(self.sim.settings.linear_enabled)
+        arms = self.selected(self.arm_checks)
+        for key, arm, path in [('ref', self.target_arm, self.target_path),
+                               ('robot', self.arm, self.path_curve),
+                               ('linear', self.linear_arm, self.linear_path)]:
+            arm.setVisible(key in arms and (key != 'linear' or self.sim.linear_valid))
+            path.setVisible(key in arms)
+        shown = self.selected(self.plot_checks)
+        for plot, hint, needs, has_ref in self.panel_hints:
+            available = needs <= shown if needs else bool(shown if has_ref else shown - {'ref'})
+            message = None if available else hint
+            if getattr(plot, '_hint', None) != message:
+                plot.setTitle(message)
+                plot._hint = message
+        for curve, required in self.visibility_items:
+            curve.setVisible(required <= shown)
+
     def build_plots(self):
         self.curves = {}
         self.snapshot_curves = []
         self.plot_widgets = []
+        self.visibility_items = []
+        self.panel_hints = []
         specs = [
-            ('Движение', [('Углы', '°', 'q_rad', True), ('Скорости', '°/с', 'v_rad_s', True)]),
-            ('ДПТ', [('Напряжение', 'В', 'u_V', False), ('Ток якоря', 'А', 'i_A', False),
-                     ('Момент на суставе', 'Н·м', 'tau_Nm', False)]),
-            ('Ошибки', [('Ошибка слежения', '°', 'error_rad', True),
-                        ('Нелинейная − линейная', '°', 'linear_difference', True)])]
+            ('Движение', [('Углы', '°', 'q_rad', 'q_linear_rad', 'q_ref_rad'),
+                          ('Скорости', '°/с', 'v_rad_s', 'v_linear_rad_s', 'v_ref_rad_s')]),
+            ('ДПТ', [('Напряжение', 'В', 'u_V', 'u_linear_V', None),
+                     ('Ток якоря', 'А', 'i_A', 'i_linear_A', None),
+                     ('Момент', 'Н·м', 'tau_Nm', 'tau_linear_Nm', None)]),
+            ('Ошибки', [('Задание − модель', '°', 'error_rad', 'error_linear_rad', None),
+                        ('Нелинейная − линейная', '°', 'linear_difference', None, None)])]
         for tab_title, panels in specs:
             page = W.QWidget()
             box = W.QVBoxLayout(page)
             box.setContentsMargins(3, 3, 3, 3)
-            for title, unit, key, angle in panels:
-                plot = pg.PlotWidget(title=title)
+            for title, unit, robot, linear, ref in panels:
+                plot = pg.PlotWidget()
                 plot.setLabel('bottom', 't', units='s')
                 plot.setLabel('left', title, units=unit)
                 plot.showGrid(x=True, y=True, alpha=.2)
-                plot.addLegend(offset=(5, 5), labelTextSize='9pt')
                 self.plot_widgets.append(plot)
-                for j, c in enumerate((BLUE, ORANGE), 1):
-                    curve = plot.plot(pen=pg.mkPen(c, width=2), name=f'Сустав {j}')
-                    self.curves[(key, j)] = (curve, angle)
-                    snap = plot.plot(pen=pg.mkPen(c, width=1, style=QtCore.Qt.PenStyle.DotLine))
-                    self.snapshot_curves.append((snap, key, j, angle))
-                    if key == 'q_rad':
-                        self.curves[('q_ref_rad', j)] = (plot.plot(pen=pg.mkPen(c, width=1,
-                            style=QtCore.Qt.PenStyle.DashLine), name=f'q{j}*'), True)
-                        self.curves[('q_linear_rad', j)] = (plot.plot(pen=pg.mkPen(c, width=1,
-                            style=QtCore.Qt.PenStyle.DotLine)), True)
-                if key == 'q_rad':
+                angle = unit.startswith('°')
+                if robot == 'q_rad':
                     self.angle_plot = plot
+                for source, field in [('robot', robot), ('linear', linear), ('ref', ref)]:
+                    if not field:
+                        continue
+                    diff = field == 'linear_difference'
+                    required = {'robot', 'linear'} if diff else {source}
+                    color = '#d1b3ff' if diff else SOURCES[source][1]
+                    for j, style in enumerate((SOLID, DASH), 1):
+                        curve = plot.plot(pen=pg.mkPen(color, width={'robot':3,'linear':2,'ref':1}[source], style=style))
+                        self.curves[field, j] = (curve, angle)
+                        self.visibility_items.append((curve, required))
+                        snap = plot.plot(pen=pg.mkPen(color, width=1, style=style))
+                        snap.setOpacity(.38)
+                        self.snapshot_curves.append((snap, field, j, angle))
+                        self.visibility_items.append((snap, required))
+                hint = ('Включите обе модели' if robot == 'linear_difference'
+                        else 'Выберите источник' if ref else 'Выберите модель')
+                needs = {'robot', 'linear'} if robot == 'linear_difference' else None
+                self.panel_hints.append((plot, hint, needs, ref is not None))
                 box.addWidget(plot, 1)
             self.plots.addTab(page, tab_title)
-        note = W.QLabel('Последние 20 с · пунктир: задание\nТочки: линейная модель / сохранённые кривые')
-        note.setObjectName('subtitle')
-        note.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
-        self.plots.setCornerWidget(W.QWidget())
+
+    def sync_plane(self):
+        robot = self.sim.settings.robot
+        with QtCore.QSignalBlocker(self.plane):
+            self.plane.setCurrentIndex(self.plane.findData(robot.plane))
+        vertical = robot.plane == 'vertical'
+        self.params['robot.g'].setEnabled(vertical)
+        self.params['robot.g'].setToolTip('Ускорение свободного падения' if vertical else
+                                          'Сохранено для вертикальной плоскости')
+        view = (f'Вид сбоку  ·  g = {robot.g:g} м/с² вниз' if vertical else
+                'Вид сверху  ·  гравитационные моменты равны нулю')
+        self.subtitle.setText(view + '  ·  ДПТ  ·  ПИД  ·  Линеаризация')
 
     def fill_controls(self):
         self.loading = True
@@ -426,10 +527,14 @@ class Window(W.QMainWindow):
                 val = val[int(part)] if part.isdigit() else val[part]
             box.setValue(float(val))
         s = self.sim.settings
-        self.equal.setChecked(abs(s.robot.l1-s.robot.l2) < 1e-12)
-        self.params['robot.l2'].setEnabled(not self.equal.isChecked())
+        self.linked_lengths = False
+        self.sync_plane()
+        self.sync_lengths()
+        self.fit_arm()
         self.mode.setCurrentIndex(self.mode.findData(s.mode))
         self.linear_check.setChecked(s.linear_enabled)
+        self.independent_pid.setChecked(s.independent_pid)
+        self.independent_pid.setEnabled(s.linear_enabled and s.mode == 'pid')
         self.lin_ref.setCurrentIndex(self.lin_ref.findData(s.linear_reference))
         for j in (0, 1):
             self.params[f'linear_q_deg.{j}'].setEnabled(s.linear_reference == 'fixed')
@@ -449,7 +554,9 @@ class Window(W.QMainWindow):
             obj[last] = box.value()
         if self.equal.isChecked():
             data['robot']['l2'] = data['robot']['l1']
+        data['robot']['plane'] = self.plane.currentData()
         data['mode'] = self.mode.currentData()
+        data['independent_pid'] = self.independent_pid.isChecked()
         data['linear_enabled'] = self.linear_check.isChecked()
         data['linear_reference'] = self.lin_ref.currentData()
         data['pid']['feedforward'] = self.ff.isChecked()
@@ -460,14 +567,23 @@ class Window(W.QMainWindow):
         if self.loading:
             return
         try:
+            previous = self.sim.settings.robot
             settings = self.collect_settings()
             self.sim.apply_settings(settings)
-            if self.equal.isChecked():
-                b = self.params['robot.l2']
-                old = b.blockSignals(True)
-                b.setValue(settings.robot.l2)
-                b.blockSignals(old)
-            self.params['robot.l2'].setEnabled(not self.equal.isChecked())
+            self.sync_plane()
+            self.linked_lengths = self.equal.isChecked()
+            self.sync_lengths()
+            robot = settings.robot
+            if (previous.l1, previous.l2) != (robot.l1, robot.l2):
+                if self._editor_space == 'cartesian':
+                    try:
+                        self.show_joint_points(self.editor_trajectory())
+                    except ValueError as exc:
+                        self.joint_table.setRowCount(0)
+                        self.cycle_message.setText(str(exc))
+                if robot.l1+robot.l2 > self.visible_reach:
+                    self.fit_arm()
+            self.independent_pid.setEnabled(settings.linear_enabled and settings.mode == 'pid')
             fixed = settings.linear_reference == 'fixed'
             for j in (0, 1):
                 self.params[f'linear_q_deg.{j}'].setEnabled(fixed)
@@ -478,21 +594,31 @@ class Window(W.QMainWindow):
             # A Cartesian target can become unreachable after a length edit.
             # Keep the displayed geometry consistent with the accepted model,
             # without overwriting an uncommitted cyclogram draft.
-            if self.sim.settings.trajectory.coordinate_space == 'cartesian':
-                for key in ('l1', 'l2'):
-                    box = self.params[f'robot.{key}']
-                    old = box.blockSignals(True)
-                    box.setValue(getattr(self.sim.settings.robot, key))
-                    box.blockSignals(old)
-                old = self.equal.blockSignals(True)
-                self.equal.setChecked(abs(self.sim.settings.robot.l1-self.sim.settings.robot.l2) < 1e-12)
-                self.equal.blockSignals(old)
-                self.params['robot.l2'].setEnabled(not self.equal.isChecked())
+            self.sync_plane()
+            self.sync_lengths()
             self.statusBar().showMessage(str(exc))
 
-    def refresh_geometry(self):
-        radius = (self.sim.settings.robot.l1+self.sim.settings.robot.l2)*1.12
+    def sync_lengths(self):
+        robot = self.sim.settings.robot
+        with QtCore.QSignalBlocker(self.equal):
+            self.equal.setChecked(self.linked_lengths)
+        for key, slider in self.length_sliders.items():
+            box = self.params['robot.'+key]
+            with QtCore.QSignalBlocker(box), QtCore.QSignalBlocker(slider):
+                box.setValue(getattr(robot, key))
+                slider.setValue(round(1000*box.value()))
+            for widget in (box, slider):
+                widget.setEnabled(key == 'l1' or not self.linked_lengths)
+        lo, hi = abs(robot.l1-robot.l2), robot.l1+robot.l2
+        self.reach_label.setText(f'Радиус захвата  {lo:.3f} – {hi:.3f} м')
+
+    def fit_arm(self):
+        robot = self.sim.settings.robot
+        self.visible_reach = robot.l1+robot.l2
+        radius = self.visible_reach*1.12
         self.view.setRange(xRange=(-radius, radius), yRange=(-radius, radius), padding=.01)
+
+    def refresh_geometry(self):
         tr = self.sim.settings.trajectory
         ts = np.linspace(0, tr.duration, 501)
         qs = np.array([tr.sample(t)[0] for t in ts])
@@ -690,6 +816,7 @@ class Window(W.QMainWindow):
 
     def render(self):
         sim = self.sim
+        self.update_visibility()
         q = sim.state[:2]
         qr, _, _ = sim.reference(sim.t)
         for curve, angles in [(self.arm, q), (self.target_arm, qr)]:
@@ -706,6 +833,7 @@ class Window(W.QMainWindow):
         rows = list(islice(reversed(sim.history), window))[::-1]
         ts = np.array([r['t_s'] for r in rows])
         self.path_curve.setData([r['x_m'] for r in rows], [r['y_m'] for r in rows])
+        self.linear_path.setData([r['x_linear_m'] for r in rows], [r['y_linear_m'] for r in rows], connect='finite')
         stride = max(1, len(rows)//1400)
         rows, ts = rows[::stride], ts[::stride]
         for (key, j), (curve, angular) in self.curves.items():
@@ -713,18 +841,25 @@ class Window(W.QMainWindow):
             curve.setData(ts, np.rad2deg(vals) if angular else vals, connect='finite')
         for plot in self.plot_widgets:
             plot.setXRange(max(0., sim.t-20), max(5., sim.t), padding=.01)
-        deg = np.rad2deg(q)
-        self.readout.setText(f't = {sim.t:7.2f} с     q₁ = {deg[0]:7.2f}°     q₂ = {deg[1]:7.2f}°')
+        arms = self.selected(self.arm_checks)
+        readings = [('robot', q), ('linear', sim.state[6:8]), ('ref', qr)]
+        readout = f't = {sim.t:.2f} с'
+        for key, angles in readings:
+            if key in arms and (key != 'linear' or sim.linear_valid):
+                deg = np.rad2deg(angles)
+                readout += f'   <font color="{SOURCES[key][1]}">q₁ {deg[0]:.1f}°   q₂ {deg[1]:.1f}°</font>'
+                break
+        self.readout.setText(readout)
         phase = sim.t-sim.trajectory_origin
         tr = sim.settings.trajectory
         self.cycle_marker.setValue(phase % tr.duration if tr.loop else min(phase, tr.duration))
         mode = {'pid': 'ПИД → ДПТ', 'voltage': 'Ручное напряжение', 'torque': 'Прямой момент'}[sim.settings.mode]
-        note = f'{mode}  ·  Синий: робот  ·  Зелёный: задание  ·  Оранжевый: линейная модель'
+        note = mode
         if self.snapshot:
-            note += '\nСнимок кривых показан точками; повторное нажатие удаляет его.'
-        if not sim.linear_valid:
-            note += '\nЛинейная модель разошлась; для нового сравнения совместите состояния.'
-        elif sim.settings.linear_enabled and np.max(np.abs(sim.state[:2]-sim.linear_reference(sim.t)[0])) > .3:
+            note += '\nБледные линии — снимок предыдущего опыта.'
+        if sim.settings.linear_enabled and not sim.linear_valid:
+            note += '\nСравнение остановлено (разница > 30° или численный сбой). Нажмите «Совместить модели».'
+        elif sim.settings.linear_enabled and np.max(np.abs(sim.state.reshape(2, 6)[:, :2]-sim.linear_reference(sim.t)[0])) > .3:
             note += '\nОтклонение от опоры > 0.3 рад: точность линеаризации может быть низкой.'
         if sim.history[-1]['saturated']:
             note += '\nДостигнут предел напряжения ДПТ.'
@@ -751,14 +886,11 @@ class Window(W.QMainWindow):
         self.matrices.setPlainText(text)
 
     def sync_linear(self):
-        self.sim.state[6:] = self.sim.state[:6]
-        self.sim.linear_valid = True
-        self.sim.events.append({'t_s': self.sim.t, 'kind': 'linear_state_sync'})
+        self.sim.sync_linear()
         self.render()
 
     def clear_pid(self):
-        from .control import PID
-        self.sim.pid = PID()
+        self.sim.reset_controllers()
         self.sim.events.append({'t_s': self.sim.t, 'kind': 'pid_reset'})
         self.statusBar().showMessage('Интеграторы и D-фильтры обнулены.')
 
@@ -824,7 +956,7 @@ class Window(W.QMainWindow):
             self.sim.export(dest)
             from .plots import save_plots
             save_plots(list(self.sim.history), dest/'plots.png',
-                       self.snapshot['rows'] if self.snapshot else None)
+                       self.snapshot['rows'] if self.snapshot else None, visible=self.selected(self.plot_checks))
             if self.snapshot:
                 import csv
                 rows = self.snapshot['rows']
@@ -842,7 +974,9 @@ class Window(W.QMainWindow):
     def help_html():
         return '''<h2>Первый эксперимент</h2>
         <p>Нажмите <b>Пуск</b>. Зелёная фигура — заданная поза, синяя — нелинейный робот,
-        оранжевая — результат линеаризации при том же управляющем сигнале.</p>
+        оранжевая — линейная модель. По умолчанию у каждой модели свой ПИД. Снимите флажок отдельного ПИД для общего напряжения.</p>
+        <p>Вкладка «Робот» переключает вид сбоку и вид сверху. В горизонтальной плоскости тяжесть не создаёт моментов на суставах. Для сравнения с одинаковой начальной позой нажмите «Сброс».</p>
+        <p>Цветные галочки над анимацией и графиками работают независимо. Цвет обозначает источник, сплошная линия — сустав 1, штриховая — сустав 2. Задание есть только на графиках движения. Для разницы моделей включите обе модели.</p>
         <p>Во вкладках слева меняйте массы, длины, параметры ДПТ и ПИД. Поля применяются
         после Enter/потери фокуса, стрелки — сразу. Сброс сохраняет настройки и начинает опыт заново.</p>
         <p><b>Циклограмма:</b> выберите ввод углами или координатами рабочего органа x,y в метрах.

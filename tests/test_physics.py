@@ -182,3 +182,27 @@ def test_invalid_parameters_rejected():
         Simulation(s)
     with pytest.raises(ValueError):
         Dynamics(Robot(m1=-1))
+
+
+def test_unequal_rods_from_center_of_mass_velocities():
+    # Build mass matrix from COM Jacobians and central moments of inertia.
+    rng = np.random.default_rng(42)
+    for _ in range(100):
+        a,b = rng.uniform(.1,2.,2)
+        m,n = rng.uniform(.1,5.,2)
+        d = Dynamics(Robot(l1=a, l2=b, m1=m, m2=n))
+        q,v,acc = rng.uniform(-3.,3.,(3,2))
+        def mass_gravity(x):
+            u,w = x[0],x.sum()
+            r = a*np.array([-np.sin(u),np.cos(u)])
+            t = b*np.array([-np.sin(w),np.cos(w)])
+            J = np.column_stack([r/2,np.zeros(2)])
+            K = np.column_stack([r+t/2,t/2])
+            M = (m*J.T@J+n*K.T@K+np.diag([m*a*a/12,0])+n*b*b/12*np.ones((2,2)))
+            return M, 9.81*(m*J[1]+n*K[1])
+        M,G = mass_gravity(q)
+        h = 1.e-5
+        Mdot = (mass_gravity(q+h*v)[0]-mass_gravity(q-h*v)[0])/(2*h)
+        grad = jacobian(lambda x: np.array([v@mass_gravity(x)[0]@v/2]), q, h)[0]
+        np.testing.assert_allclose(d.mass(q), M, atol=1e-12)
+        np.testing.assert_allclose(d.inverse(q,v,acc), M@acc+Mdot@v-grad+G, atol=1e-7)
