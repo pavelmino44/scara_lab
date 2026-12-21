@@ -272,3 +272,29 @@ def test_dialog_paths_and_save_load(window, tmp_path, monkeypatch):
                      paths.ROOT/'experiments']
     assert all(p.exists() for p in calls)
     assert not paths.experiment_path().exists()
+
+
+def test_theme_switch_while_running_preserves_draft_and_curves(window):
+    w = window
+    w.resize(1150, 760)
+    w.sim.run(.25)
+    w.take_snapshot()
+    w.table.item(1, 2).setText('17.25')
+    w.arm_checks['linear'].setChecked(False)
+    w.plot_checks['ref'].setChecked(False)
+    w.toggle()
+    t = w.sim.t
+    for theme in (1, 0):
+        w.theme.setCurrentIndex(theme)
+        W.QApplication.processEvents()
+        assert w.running and w.sim.t == t
+        assert w.table.item(1, 2).text() == '17.25'
+        assert w.snapshot and not w.linear_arm.isVisible()
+        assert not w.curves['q_ref_rad', 1][0].isVisible()
+        assert w.view.backgroundBrush().color().name() == w.theme_colors['plot'].lower()
+        assert w.view.backgroundBrush().color() == w.angle_plot.backgroundBrush().color()
+        assert not w.start.icon().isNull() and not w.logo.pixmap().isNull()
+        for curve, source in w.colored_curves:
+            assert curve.opts['pen'].color().name() == w.theme_colors[source].lower()
+        assert w.ticks.isVisible() == w.zone_check.isChecked()
+    w.toggle()

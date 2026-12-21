@@ -12,56 +12,11 @@ from .paths import folder, experiment_path
 from .simulation import Settings, Simulation, write_json
 from .trajectory import Trajectory, load_trajectory
 from .tuning_dialog import TuningDialog
+from . import themes
 
-BLUE = '#57b7ff'
-ORANGE = '#ffbd69'
-GREEN = '#62dfb0'
-MUTED = '#9bacc3'
-SOURCES = {'ref': ('Задание', GREEN), 'robot': ('Нелинейная', BLUE), 'linear': ('Линейная', ORANGE)}
+SOURCES = {'ref': 'Задание', 'robot': 'Нелинейная', 'linear': 'Линейная'}
 SOLID = QtCore.Qt.PenStyle.SolidLine
 DASH = QtCore.Qt.PenStyle.DashLine
-
-LIGHT_STYLE = {
-    '#101725': '#f4f7fc', '#e3ebf7': '#142945', '#29374e': '#bed0e2',
-    '#192438': '#edf2f8', '#a3b4cb': '#445b79', '#273b55': '#d9e8fa',
-    '#ffffff': '#0c4078', '#3c5371': '#afc6df', '#365475': '#c5ddf6',
-    '#176b69': '#b3ebe4', '#227ab2': '#1264a7', '#3ca3e1': '#1264a7',
-    '#19263a': '#ffffff', '#354760': '#b9c9de', '#30415b': '#c3d2e1',
-    '#99cfff': '#145592', '#142033': '#ffffff', '#1b2b42': '#edf4fc',
-    '#121e30': '#ffffff', '#26344b': '#cfdaeb', '#a4b9d1': '#334a69',
-    '#9eb4cd': '#475f7c', '#a9d8fa': '#165082', '#32465f': '#c6d6e8',
-    '#57b7ff': '#0762ab',
-}
-
-STYLE = '''
-QMainWindow, QWidget { background: #101725; color: #e3ebf7; font-size: 13px; }
-QTabWidget::pane { border: 1px solid #29374e; border-radius: 6px; }
-QTabBar::tab { background: #192438; padding: 9px 12px; color: #a3b4cb; }
-QTabBar::tab:selected { background: #273b55; color: #ffffff; }
-QPushButton { background: #273b55; border: 1px solid #3c5371; padding: 7px 12px; border-radius: 5px; }
-QPushButton:hover { background: #365475; }
-QPushButton:checked { background: #176b69; }
-QPushButton#primary { color: white; background: #227ab2; border-color: #3ca3e1; font-weight: bold; }
-QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit { background: #19263a; padding: 5px;
- border: 1px solid #354760; border-radius: 4px; min-height: 20px; }
-QComboBox QAbstractItemView { background: #19263a; selection-background-color: #365475; }
-QGroupBox { font-weight: bold; border: 1px solid #30415b; border-radius: 6px;
- margin-top: 15px; padding-top: 12px; }
-QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color: #99cfff; }
-QTableWidget { background: #142033; gridline-color: #30415b; alternate-background-color: #1b2b42; }
-QHeaderView::section { background: #273b55; padding: 6px; border: 0px; }
-QTextEdit, QTextBrowser { background: #121e30; border: 0px; }
-QWidget:disabled { color: #78889c; }
-QTableWidget::item:selected { background: #227ab2; color: white; }
-QScrollArea { border: 0px; }
-QSplitter::handle { background: #26344b; }
-QStatusBar { color: #a4b9d1; }
-QLabel#subtitle { color: #9eb4cd; }
-QLabel#metric { color: #a9d8fa; font-family: monospace; font-size: 14px; padding: 6px; }
-QCheckBox { spacing: 7px; }
-QSlider::groove:horizontal { height: 5px; background: #32465f; }
-QSlider::handle:horizontal { width: 14px; margin: -5px 0; border-radius: 6px; background: #57b7ff; }
-'''
 
 
 def display_samples(ts, values, limit=800):
@@ -90,22 +45,39 @@ class Window(W.QMainWindow):
         self.snapshot = None
         self.params = {}
         self.setWindowTitle('SCARA Lab · Динамика и управление')
-        self.resize(1580, 1000)
+        screen = self.screen().availableGeometry()
+        self.resize(min(1580, screen.width()-30), min(1000, screen.height()-60))
         self.setMinimumSize(1150, 760)
-        self.setStyleSheet(STYLE)
-        self.colors = {k: v[1] for k, v in SOURCES.items()}
-        pg.setConfigOptions(antialias=True, background='#111d2e', foreground='#afc2dc')
+        self.theme_colors = themes.IRIS
+        self.colors = {k: self.theme_colors[k] for k in SOURCES}
+        pg.setConfigOptions(antialias=True)
         root = W.QWidget()
+        root.setObjectName('root')
         self.setCentralWidget(root)
         layout = W.QVBoxLayout(root)
-        layout.setContentsMargins(14, 12, 14, 6)
-        layout.setSpacing(10)
-        title = W.QLabel('SCARA LAB  /  Двухзвенный манипулятор')
-        title.setStyleSheet('font-size: 20px; font-weight: bold;')
+        layout.setContentsMargins(12, 9, 12, 2)
+        layout.setSpacing(8)
+        header = W.QHBoxLayout()
+        header.setSpacing(10)
+        self.logo = W.QLabel()
+        self.logo.setFixedSize(40, 40)
+        header.addWidget(self.logo)
+        self.brand = W.QLabel()
+        self.brand.setObjectName('brand')
+        header.addWidget(self.brand)
+        divider = W.QLabel()
+        divider.setObjectName('divider')
+        divider.setFixedSize(1, 32)
+        header.addWidget(divider)
+        description = W.QVBoxLayout()
+        description.setSpacing(1)
+        title = W.QLabel('Двухзвенный манипулятор')
+        title.setObjectName('description')
+        description.addWidget(title)
         self.subtitle = W.QLabel()
         self.subtitle.setObjectName('subtitle')
-        header = W.QHBoxLayout()
-        header.addWidget(title)
+        description.addWidget(self.subtitle)
+        header.addLayout(description)
         header.addStretch()
         header.addWidget(W.QLabel('Управление'))
         self.mode = W.QComboBox()
@@ -118,18 +90,23 @@ class Window(W.QMainWindow):
         header.addSpacing(15)
         self.theme = W.QComboBox()
         self.theme.setAccessibleName('Тема оформления')
-        self.theme.addItems(['Тёмная тема', 'Светлая тема'])
+        self.theme.addItems(['Тёмная · Ирис', 'Светлая · Лён'])
         self.theme.currentIndexChanged.connect(self.apply_theme)
         header.addWidget(self.theme)
         layout.addLayout(header)
-        layout.addWidget(self.subtitle)
-        bar = W.QHBoxLayout()
+        toolbar = W.QFrame()
+        toolbar.setObjectName('bar')
+        bar = W.QHBoxLayout(toolbar)
+        bar.setContentsMargins(7, 6, 7, 6)
+        bar.setSpacing(5)
+        self.tool_buttons = {}
         self.start = self.button('Пуск', self.toggle)
         self.start.setObjectName('primary')
-        self.start.setMinimumWidth(75)
+        self.start.setMinimumWidth(86)
         bar.addWidget(self.start)
-        bar.addWidget(self.button('Один шаг', self.single_step))
-        bar.addWidget(self.button('Сброс', self.reset))
+        for name, label, action in [('step', 'Один шаг', self.single_step), ('reset', 'Сброс', self.reset)]:
+            self.tool_buttons[name] = self.button(label, action)
+            bar.addWidget(self.tool_buttons[name])
         bar.addSpacing(15)
         bar.addWidget(W.QLabel('Скорость'))
         self.speed = W.QComboBox()
@@ -138,21 +115,27 @@ class Window(W.QMainWindow):
         self.speed.setCurrentIndex(3)
         bar.addWidget(self.speed)
         self.rate_label = W.QLabel()
-        self.rate_label.setMinimumWidth(92)
-        self.rate_label.setObjectName('subtitle')
+        self.rate_label.setMinimumWidth(86)
+        self.rate_label.setAlignment(QtCore.Qt.AlignmentFlag.AlignCenter)
+        self.rate_label.setObjectName('rate')
         self.rate_label.setToolTip('Фактическая скорость = прошедшее модельное время / время по секундомеру. '
                                    'При 1× цикл из 8 с должен занимать 8 с, при 2× — 4 с.')
         bar.addWidget(self.rate_label)
         self.speed.currentIndexChanged.connect(self.reset_clock)
         self.reset_clock()
         bar.addStretch()
-        bar.addWidget(self.button('Сохранить настройки', self.save_settings))
-        bar.addWidget(self.button('Открыть', self.load_settings))
-        bar.addWidget(self.button('Снимок кривых', self.take_snapshot))
-        bar.addWidget(self.button('Экспорт опыта', self.export))
-        layout.addLayout(bar)
+        for name, label, action in [('save', 'Сохранить настройки', self.save_settings),
+                                    ('open', 'Открыть', self.load_settings),
+                                    ('snapshot', 'Снимок кривых', self.take_snapshot),
+                                    ('export', 'Экспорт опыта', self.export)]:
+            self.tool_buttons[name] = self.button(label, action)
+            bar.addWidget(self.tool_buttons[name])
+        self.tool_buttons['export'].setObjectName('export')
+        layout.addWidget(toolbar)
         body = W.QSplitter(QtCore.Qt.Orientation.Horizontal)
+        body.setHandleWidth(9)
         self.controls = W.QTabWidget()
+        self.controls.setObjectName('controls')
         self.controls.setMinimumWidth(300)
         body.addWidget(self.controls)
         self.build_robot_controls()
@@ -160,9 +143,13 @@ class Window(W.QMainWindow):
         self.build_pid_controls()
         self.build_manual_controls()
         center = W.QSplitter(QtCore.Qt.Orientation.Vertical)
-        robot_panel = W.QWidget()
+        center.setHandleWidth(6)
+        center.setMinimumWidth(465)
+        robot_panel = W.QFrame()
+        robot_panel.setObjectName('instrument')
         rl = W.QVBoxLayout(robot_panel)
-        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setContentsMargins(9, 5, 9, 5)
+        rl.setSpacing(3)
         self.readout = W.QLabel()
         self.readout.setObjectName('metric')
         self.arm_checks = self.source_checks(rl, 'Анимация')
@@ -175,31 +162,38 @@ class Window(W.QMainWindow):
         indicators.addWidget(self.zone_check)
         rl.addLayout(indicators)
         self.view = pg.PlotWidget()
+        self.view.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         self.view.setAspectLocked(True)
         self.view.setLabel('bottom', 'x', units='m')
         self.view.setLabel('left', 'y', units='m')
-        self.view.showGrid(x=True, y=True, alpha=.18)
+        self.view.showGrid(x=True, y=True, alpha=.14)
         self.zone = W.QGraphicsPathItem()
         self.zone.setZValue(-10)
         self.zone.setAcceptedMouseButtons(QtCore.Qt.MouseButton.NoButton)
         self.view.addItem(self.zone, ignoreBounds=True)
+        self.ticks = W.QGraphicsPathItem(self.zone)
+        self.ticks.setAcceptedMouseButtons(QtCore.Qt.MouseButton.NoButton)
+        self.guides = [pg.InfiniteLine(pos=0, angle=a) for a in (0, 90)]
+        for guide in self.guides:
+            guide.setZValue(-5)
+            self.view.addItem(guide, ignoreBounds=True)
         self.draft_points = self.view.plot(pen=None, symbol='o', symbolSize=10)
         self.draft_points.setZValue(5)
         self.view.scene().sigMouseClicked.connect(self.plane_clicked)
-        self.linear_path = self.view.plot(pen=pg.mkPen(ORANGE, width=1))
-        self.path_curve = self.view.plot(pen=pg.mkPen(BLUE, width=1))
-        self.target_path = self.view.plot(pen=pg.mkPen(GREEN, width=1, style=QtCore.Qt.PenStyle.DotLine))
-        self.linear_arm = self.view.plot(pen=pg.mkPen(ORANGE, width=3, style=QtCore.Qt.PenStyle.DashLine),
-                                         name='Линейная', symbol='o', symbolSize=11, symbolPen=ORANGE, symbolBrush=ORANGE)
-        self.target_arm = self.view.plot(pen=pg.mkPen(GREEN, width=3, style=QtCore.Qt.PenStyle.DotLine),
-                                         name='Задание', symbol='o', symbolSize=6, symbolPen=GREEN, symbolBrush=GREEN)
-        self.arm = self.view.plot(pen=pg.mkPen(BLUE, width=9), name='Робот', symbol='o',
-                                  symbolSize=14, symbolBrush='#e9f4ff', symbolPen=BLUE)
+        self.linear_path = self.view.plot(pen=pg.mkPen(width=1.5))
+        self.path_curve = self.view.plot(pen=pg.mkPen(width=1.7))
+        self.target_path = self.view.plot(pen=pg.mkPen(width=1.8, style=DASH))
+        self.linear_arm = self.view.plot(pen=pg.mkPen(width=3, style=DASH), name='Линейная',
+                                         symbol='o', symbolSize=10)
+        self.target_arm = self.view.plot(pen=pg.mkPen(width=2.5, style=QtCore.Qt.PenStyle.DotLine),
+                                         name='Задание', symbol='o', symbolSize=6)
+        self.arm = self.view.plot(pen=pg.mkPen(width=12), name='Робот', symbol='o', symbolSize=20)
         self.linear_arm.setZValue(1)
         self.target_arm.setZValue(2)
-        self.base = self.view.plot([0], [0], pen=None, symbol='s', symbolSize=19, symbolBrush=MUTED)
+        self.base = self.view.plot([0], [0], pen=None, symbol='o', symbolSize=23)
         self.base.setZValue(3)
-        self.view.addItem(pg.InfiniteLine(pos=0, angle=0, pen=pg.mkPen('#4b607b', width=1)))
+        self.hub = self.view.plot([0], [0], pen=None, symbol='o', symbolSize=8)
+        self.hub.setZValue(4)
         rl.addWidget(self.view, 1)
         self.live_note = W.QLabel('')
         self.live_note.setWordWrap(True)
@@ -219,13 +213,15 @@ class Window(W.QMainWindow):
         helpview = W.QTextBrowser()
         helpview.setHtml(self.help_html())
         self.bottom.addTab(helpview, 'Как работать')
-        center.setSizes([460, 420])
+        center.setSizes([505, 395])
         body.addWidget(center)
         self.plots = W.QTabWidget()
-        self.plots.setMinimumWidth(330)
-        right = W.QWidget()
+        self.plots.setMinimumWidth(310)
+        right = W.QFrame()
+        right.setObjectName('instrument')
         column = W.QVBoxLayout(right)
-        column.setContentsMargins(0, 0, 0, 0)
+        column.setContentsMargins(7, 5, 7, 7)
+        column.setSpacing(5)
         self.plot_checks = self.source_checks(column, 'Графики')
         key = W.QLabel('Сустав 1 — сплошная    ·    Сустав 2 — штриховая')
         key.setObjectName('subtitle')
@@ -235,7 +231,7 @@ class Window(W.QMainWindow):
         body.addWidget(right)
         self.build_plots()
         self.plots.currentChanged.connect(self.render_history)
-        body.setSizes([330, 650, 540])
+        body.setSizes([320, 680, 540])
         layout.addWidget(body, 1)
         self.statusBar().showMessage('Пауза. Параметры применяются сразу; циклограмма — по кнопке.')
         self.fill_controls()
@@ -258,7 +254,7 @@ class Window(W.QMainWindow):
     def scroll_tab(self, label):
         page = W.QWidget()
         layout = W.QVBoxLayout(page)
-        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setContentsMargins(6, 8, 6, 8)
         scroll = W.QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -269,7 +265,7 @@ class Window(W.QMainWindow):
     def group(self, parent, title):
         g = W.QGroupBox(title)
         f = W.QFormLayout(g)
-        f.setContentsMargins(10, 18, 10, 10)
+        f.setContentsMargins(7, 18, 7, 10)
         f.setRowWrapPolicy(W.QFormLayout.RowWrapPolicy.WrapLongRows)
         f.setFieldGrowthPolicy(W.QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         parent.addWidget(g)
@@ -487,11 +483,11 @@ class Window(W.QMainWindow):
     def build_cycle_editor(self):
         panel = W.QWidget()
         l = W.QVBoxLayout(panel)
-        l.setContentsMargins(6, 6, 6, 6)
+        l.setContentsMargins(3, 5, 3, 5)
         l.setSpacing(5)
         self._editor_space = 'joint'
         tools = W.QHBoxLayout()
-        tools.setSpacing(3)
+        tools.setSpacing(2)
         tools.addWidget(self.button('Загрузить', self.load_cycle))
         tools.addWidget(self.button('Сохранить', self.save_cycle))
         tools.addStretch()
@@ -541,9 +537,9 @@ class Window(W.QMainWindow):
         self.cycle_plot.setLabel('bottom', 'Время цикла', units='s')
         self.cycle_plot.setLabel('left', 'q*', units='°')
         self.cycle_plot.addLegend(offset=(-5, -5))
-        self.cycle_curves = [self.cycle_plot.plot(pen=pg.mkPen(GREEN, width=2, style=style), name=f'q{j+1}*')
+        self.cycle_curves = [self.cycle_plot.plot(pen=pg.mkPen(width=2, style=style), name=f'q{j+1}*')
                              for j, style in enumerate((SOLID, DASH))]
-        self.cycle_marker = pg.InfiniteLine(angle=90, pen=pg.mkPen(GREEN, width=1))
+        self.cycle_marker = pg.InfiniteLine(angle=90, pen=pg.mkPen(width=1))
         self.cycle_plot.addItem(self.cycle_marker)
         self.cycle_plot.setMinimumHeight(85)
 
@@ -552,19 +548,22 @@ class Window(W.QMainWindow):
         self.table.horizontalHeader().setSectionResizeMode(W.QHeaderView.ResizeMode.Stretch)
         self.table.setAlternatingRowColors(True)
         self.table.verticalHeader().setDefaultSectionSize(24)
+        self.table.verticalHeader().setMinimumWidth(28)
         self.table.itemChanged.connect(self.invalidate_cycle_preview)
         self.cycle_tables = W.QTabWidget()
+        self.cycle_tables.setObjectName('editor')
         self.cycle_tables.addTab(self.table, 'Исходные точки')
         self.joint_table = W.QTableWidget(0, 3)
         self.joint_table.setHorizontalHeaderLabels(['t, с', 'q₁*, °', 'q₂*, °'])
         self.joint_table.horizontalHeader().setSectionResizeMode(W.QHeaderView.ResizeMode.Stretch)
         self.joint_table.setEditTriggers(W.QAbstractItemView.EditTrigger.NoEditTriggers)
         self.joint_table.setAlternatingRowColors(True)
+        self.joint_table.verticalHeader().setMinimumWidth(28)
         self.joint_table.verticalHeader().setDefaultSectionSize(24)
         self.cycle_tables.addTab(self.joint_table, 'Обобщённые q')
         self.cycle_tables.addTab(self.cycle_plot, 'График q*')
         self.cycle_tables.setTabToolTip(2, 'Показывает действующую циклограмму')
-        self.cycle_tables.setMinimumHeight(132)
+        self.cycle_tables.setMinimumHeight(112)
         self.cycle_tables.setSizePolicy(W.QSizePolicy.Policy.Expanding, W.QSizePolicy.Policy.Ignored)
         l.addWidget(self.cycle_tables, 1)
         self.cycle_message = W.QLabel('График показывает применённые углы q*.')
@@ -584,8 +583,9 @@ class Window(W.QMainWindow):
         apply.setToolTip('Включить ПИД и начать отсчёт цикла с текущей позы, сохранив время и журнал')
         buttons.addWidget(apply)
         page = W.QWidget()
-        page.setStyleSheet('QPushButton { padding: 6px 4px; } QComboBox { padding: 3px; }'
-                            'QCheckBox { spacing: 4px; }')
+        page.setStyleSheet('QPushButton { padding: 4px; font-size: 12px; }'
+                           'QComboBox { padding: 2px 3px; font-size: 12px; }'
+                           'QCheckBox { spacing: 4px; font-size: 12px; }')
         layout = W.QVBoxLayout(page)
         layout.setContentsMargins(0, 0, 0, 4)
         layout.setSpacing(3)
@@ -601,14 +601,12 @@ class Window(W.QMainWindow):
 
     def source_checks(self, layout, panel):
         row = W.QHBoxLayout()
-        row.setSpacing(10)
+        row.setSpacing(8)
         checks = {}
-        for source, (label, color) in SOURCES.items():
+        for source, label in SOURCES.items():
             box = W.QCheckBox(label)
             box.setAccessibleName(f'{panel} · {label}')
             box.setToolTip(f'{panel} · {label}. Скрытие не влияет на расчёт.')
-            box.setStyleSheet(f'QCheckBox {{ color: {color}; spacing: 4px; }} '
-                              'QCheckBox:disabled { color: #78889c; }')
             box.setChecked(True)
             box.toggled.connect(self.visibility_changed)
             checks[source] = box
@@ -639,7 +637,7 @@ class Window(W.QMainWindow):
             available = needs <= shown if needs else bool(shown if has_ref else shown - {'ref'})
             message = None if available else hint
             if getattr(plot, '_hint', None) != message:
-                plot.setTitle(message)
+                plot.setTitle(message, color=self.theme_colors['axis'])
                 plot._hint = message
         for curve, required in self.visibility_items:
             curve.setVisible(required <= shown)
@@ -671,7 +669,7 @@ class Window(W.QMainWindow):
                 plot = pg.PlotWidget()
                 plot.setLabel('bottom', 't', units='s')
                 plot.setLabel('left', title, units=unit)
-                plot.showGrid(x=True, y=True, alpha=.2)
+                plot.showGrid(x=True, y=True, alpha=.18)
                 self.plot_widgets.append(plot)
                 self.plot_pages[plot] = page
                 angle = unit.startswith('°')
@@ -682,13 +680,12 @@ class Window(W.QMainWindow):
                         continue
                     diff = field == 'linear_difference'
                     required = {'robot', 'linear'} if diff else {source}
-                    color = '#d1b3ff' if diff else SOURCES[source][1]
                     for j, style in enumerate((SOLID, DASH), 1):
-                        curve = plot.plot(pen=pg.mkPen(color, width={'robot':3,'linear':2,'ref':1}[source], style=style))
+                        curve = plot.plot(pen=pg.mkPen(width={'robot':3,'linear':2,'ref':1}[source], style=style))
                         self.curves[field, j] = (curve, angle)
                         self.plot_pages[curve] = page
                         self.visibility_items.append((curve, required))
-                        snap = plot.plot(pen=pg.mkPen(color, width=1, style=style))
+                        snap = plot.plot(pen=pg.mkPen(width=1, style=style))
                         for line in (curve, snap):
                             self.colored_curves.append((line, 'diff' if diff else source))
                         snap.setOpacity(.38)
@@ -702,42 +699,54 @@ class Window(W.QMainWindow):
             self.plots.addTab(page, tab_title)
 
     def apply_theme(self):
-        light = self.theme.currentIndex() == 1
-        self.colors = ({'robot': '#1264bd', 'ref': '#007454', 'linear': '#ae4a00'} if light
-                       else {k: v[1] for k, v in SOURCES.items()})
-        style = STYLE
-        if light:
-            for dark, pale in LIGHT_STYLE.items():
-                style = style.replace(dark, pale)
-        self.setStyleSheet(style)
-        ink = '#415572' if light else '#afc2dc'
-        background = '#ffffff' if light else '#111d2e'
+        c = self.theme_colors = themes.THEMES[self.theme.currentIndex()]
+        self.colors = {key: c[key] for key in SOURCES}
+        self.setPalette(themes.palette(c))
+        self.setStyleSheet(themes.stylesheet(c))
+        logo = themes.icon('logo', c, 40)
+        self.logo.setPixmap(logo.pixmap(self.logo.size(), self.devicePixelRatioF()))
+        self.setWindowIcon(logo)
+        self.brand.setText(f'SCARA <font color="{c["accent"]}">LAB</font>')
+        for name, button in self.tool_buttons.items():
+            button.setIcon(themes.icon(name, c))
+        self.start.setIcon(themes.icon('pause' if self.running else 'play', c))
+        for index, name in enumerate(('moon', 'sun')):
+            self.theme.setItemIcon(index, themes.icon(name, c))
         for plot in [self.view, self.cycle_plot, *self.plot_widgets]:
-            plot.setBackground(background)
+            plot.setBackground(c['plot'])
             for name in ('bottom', 'left'):
                 axis = plot.getAxis(name)
-                axis.setPen(ink)
-                axis.setTextPen(ink)
-                axis.setLabel(axis.labelText, units=axis.labelUnits, color=ink)
+                axis.setPen(c['grid'])
+                axis.setTextPen(c['axis'])
+                axis.setLabel(axis.labelText, units=axis.labelUnits, color=c['axis'])
             item = plot.getPlotItem()
-            item.titleLabel.setText(item.titleLabel.text, color=ink)
+            item.titleLabel.setText(item.titleLabel.text, color=c['axis'])
             if item.legend:
-                item.legend.setLabelTextColor(ink)
+                item.legend.setLabelTextColor(c['axis'])
         for group in (self.arm_checks, self.plot_checks):
             for source, check in group.items():
-                check.setStyleSheet(f'QCheckBox {{ color: {self.colors[source]}; spacing: 4px; }} '
-                                    'QCheckBox:disabled { color: #78889c; }')
+                check.setStyleSheet(themes.legend_style(c, source))
         for curve, source in self.colored_curves:
             pen = pg.mkPen(curve.opts['pen'])
-            color = self.colors.get(source, '#7035b2' if light else '#d1b3ff')
+            color = c[source]
             pen.setColor(QtGui.QColor(color))
+            if curve is self.arm:
+                pen.setCapStyle(QtCore.Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(QtCore.Qt.PenJoinStyle.RoundJoin)
             curve.setPen(pen)
             if curve.opts.get('symbol'):
-                curve.setSymbolPen(color)
-                curve.setSymbolBrush('#e9f4ff' if curve is self.arm else color)
-        self.cycle_marker.setPen(self.colors['ref'])
-        self.draft_points.setSymbolPen('#8c245b' if light else '#ffafd0')
-        self.draft_points.setSymbolBrush('#dc387c' if light else '#ea619c')
+                curve.setSymbolPen(pg.mkPen(color, width=3 if curve is self.arm else 1))
+                curve.setSymbolBrush(c['plot'] if curve is self.arm else color)
+        self.base.setSymbolBrush(c['plot'])
+        self.base.setSymbolPen(pg.mkPen(c['axis'], width=3))
+        self.hub.setSymbolPen(c['accent'])
+        self.hub.setSymbolBrush(c['accent'])
+        for guide in self.guides:
+            guide.setPen(pg.mkPen(c['grid'], width=1))
+            guide.setOpacity(.55)
+        self.cycle_marker.setPen(c['accent'])
+        self.draft_points.setSymbolPen(pg.mkPen(c['plot'], width=1.5))
+        self.draft_points.setSymbolBrush(c['mark'])
         self.draw_workspace()
         self.render()
 
@@ -749,9 +758,23 @@ class Window(W.QMainWindow):
             if radius:
                 path.addEllipse(QtCore.QPointF(), radius, radius)
         self.zone.setPath(path)
-        light = self.theme.currentIndex() == 1
-        self.zone.setPen(pg.mkPen('#5786ad' if light else '#658eae', style=DASH))
-        self.zone.setBrush(pg.mkBrush(62, 151, 221, 28 if light else 24))
+        c = self.theme_colors
+        rim = QtGui.QColor(c['zone'])
+        rim.setAlpha(160)
+        self.zone.setPen(pg.mkPen(rim, width=1.2))
+        fill = QtGui.QColor(c['zone'])
+        fill.setAlpha(20)
+        self.zone.setBrush(fill)
+        # Rebuild the scale only on geometry, visibility or palette changes.
+        ticks = QtGui.QPainterPath()
+        radius = robot.l1 + robot.l2
+        for deg in range(0, 360, 5):
+            angle = np.deg2rad(deg)
+            point = QtCore.QPointF(radius*np.cos(angle), radius*np.sin(angle))
+            ticks.moveTo(point * (1. if deg % 30 else .97))
+            ticks.lineTo(point * (1.021 if deg % 30 else 1.047))
+        self.ticks.setPath(ticks)
+        self.ticks.setPen(pg.mkPen(rim, width=1.2))
         self.zone.setVisible(self.zone_check.isChecked())
 
     def sync_plane(self):
@@ -1197,6 +1220,7 @@ class Window(W.QMainWindow):
     def toggle(self):
         self.running = not self.running
         self.start.setText('Пауза' if self.running else 'Пуск')
+        self.start.setIcon(themes.icon('pause' if self.running else 'play', self.theme_colors))
         self.reset_clock()
         if not self.running:
             self.render()
@@ -1322,7 +1346,8 @@ class Window(W.QMainWindow):
         for key, angles in readings:
             if key in arms and (key != 'linear' or sim.linear_valid):
                 deg = np.rad2deg(angles)
-                readout += f'   <font color="{self.colors[key]}">q₁ {deg[0]:.1f}°   q₂ {deg[1]:.1f}°</font>'
+                readout += (f' &nbsp; <font color="{self.colors[key]}">q₁ {deg[0]:.1f}°'
+                            f' &nbsp; q₂ {deg[1]:.1f}°</font>')
                 break
         self.readout.setText(readout)
         elapsed = sim.trajectory_time(sim.t)
@@ -1476,10 +1501,10 @@ class Window(W.QMainWindow):
     @staticmethod
     def help_html():
         return '''<h2>Первый эксперимент</h2>
-        <p>Нажмите <b>Пуск</b>. Зелёная фигура — заданная поза, синяя — нелинейный робот,
-        оранжевая — линейная модель. По умолчанию у каждой модели свой ПИД. Снимите флажок отдельного ПИД для общего напряжения.</p>
+        <p>Нажмите <b>Пуск</b>. Цвета подписаны над анимацией и графиками.
+        Толстые звенья показывают нелинейного робота, штрихи — линейную модель, точки — задание. По умолчанию у каждой модели свой ПИД. Снимите флажок отдельного ПИД для общего напряжения.</p>
         <p>Вкладка «Робот» переключает вид сбоку и вид сверху. В горизонтальной плоскости тяжесть не создаёт моментов на суставах. Для сравнения с одинаковой начальной позой нажмите «Сброс».</p>
-        <p>Цветные галочки над анимацией и графиками работают независимо. Цвет обозначает источник, сплошная линия — сустав 1, штриховая — сустав 2. Задание есть только на графиках движения. Для разницы моделей включите обе модели.</p>
+        <p>Цветные переключатели над анимацией и графиками работают независимо. Цвет обозначает источник, сплошная линия — сустав 1, штриховая — сустав 2. Задание есть только на графиках движения. Для разницы моделей включите обе модели.</p>
         <p>Во вкладках слева меняйте массы, длины, параметры ДПТ и ПИД. Поля применяются
         после Enter/потери фокуса, стрелки — сразу. Сброс сохраняет настройки и начинает опыт заново.</p>
         <p><b>Циклограмма:</b> выберите ввод углами или координатами рабочего органа x,y в метрах.
